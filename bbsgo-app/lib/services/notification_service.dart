@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -47,6 +49,9 @@ class NotificationService {
 
   /// 跳到系统里的本应用通知设置（权限被拒之后的补救入口）
   static Future<void> openSettings() async {
+    // Windows 端没有 bbsgo/notification 原生实现，调用会抛
+    // MissingPluginException，这里直接返回，避免点了没反应还报错。
+    if (Platform.isWindows) return;
     try {
       await _channel.invokeMethod<void>('settings');
     } on MissingPluginException {

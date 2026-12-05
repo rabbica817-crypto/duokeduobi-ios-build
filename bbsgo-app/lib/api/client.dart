@@ -13,7 +13,8 @@ import '../config/app_version.dart';
 /// - 自动带 X-User-Token
 /// - 解析 { success, data, message, errorCode } 信封
 /// - success=false 时抛 ApiException(message)
-/// - errorCode=1 时清 token 并通知全局（回到未登录态）
+/// - HTTP 401 / errorCode 401 / errorCode 1 时清 token 并通知全局
+///   （回到未登录态，并弹「登录已过期」提示）
 class ApiClient {
   ApiClient(this.base);
 
@@ -27,8 +28,31 @@ class ApiClient {
   /// token 失效回调，由 Session 注册。
   static void Function()? onUnauthorized;
 
+  /// 登录过期（401）时的全局提示回调，由 main.dart 注册。
+  /// 只在请求原本带着 token（确实是登录过期）时触发，未登录访问需登录接口不打扰用户。
+  static void Function()? onSessionExpired;
+
   /// 测试服越权（errorCode 40301）回调：弹窗并跳下载中心。
   static void Function()? onTestAccessDenied;
+
+  /// 401 统一文案：不直接展示后端 message，避免用户看到看不懂的原始错误。
+  static const String unauthorizedMessage = '登录已过期，请重新登录';
+
+  /// 登录 / 注册请求进行中的计数：这类请求返回的 401 由登录页自己提示，
+  /// 不清全局登录态，也不弹「登录已过期」。用计数是为了容错嵌套调用。
+  static int _authRequestDepth = 0;
+
+  static bool get _isAuthRequest => _authRequestDepth > 0;
+
+  /// 标记开始一个登录 / 注册类请求，需与 [endAuthRequest] 成对使用。
+  static void beginAuthRequest() {
+    _authRequestDepth++;
+  }
+
+  /// 结束一个登录 / 注册类请求。
+  static void endAuthRequest() {
+    if (_authRequestDepth > 0) _authRequestDepth--;
+  }
 
   Uri _uri(String path, [Map<String, dynamic>? query, bool formal = false]) {
     final resolved = formal ? path : ApiConfig.apiPath(path);
@@ -92,6 +116,15 @@ class ApiClient {
     }
 
     final text = utf8.decode(response.bodyBytes, allowMalformed: true);
+    if (response.statusCode == 401 && !_isAuthRequest) {
+      // 纯文本接口也按统一 401 处理：清登录态 + 全局提示。
+      await _expireSession();
+      throw ApiException(
+        unauthorizedMessage,
+        status: response.statusCode,
+        code: 401,
+      );
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       var message = '';
       try {
@@ -194,14 +227,19 @@ class ApiClient {
       }
     }
 
+    final status = response.statusCode;
+    // HTTP 401 一律按「登录过期」处理：清登录态并抛统一文案。
+    // 登录 / 注册请求除外，它们的失败由登录页自己提示。
+    if (status == 401 && !_isAuthRequest) {
+      await _expireSession();
+      throw ApiException(unauthorizedMessage, status: status, code: 401);
+    }
+
     if (decoded is! Map<String, dynamic>) {
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        throw ApiException('接口返回内容无法解析', status: response.statusCode);
+      if (status >= 200 && status < 300) {
+        throw ApiException('接口返回内容无法解析', status: status);
       }
-      throw ApiException(
-        '请求失败 (HTTP ${response.statusCode})',
-        status: response.statusCode,
-      );
+      throw ApiException('请求失败 (HTTP $status)', status: status);
     }
 
     final success = decoded['success'];
@@ -212,21 +250,36 @@ class ApiClient {
 
     if (failed) {
       final message = (decoded['message'] ?? '').toString();
-      if (errorCode == 1) {
-        await TokenStore.clear();
-        onUnauthorized?.call();
+      // bbs-go 用 errorCode=1 表示未登录 / token 失效，部分接口会直接回 401。
+      final unauthorized = errorCode == 1 || errorCode == 401;
+      if (unauthorized && !_isAuthRequest) {
+        await _expireSession();
+        throw ApiException(
+          unauthorizedMessage,
+          status: status,
+          code: errorCode,
+        );
       }
       if (errorCode == 40301) {
         onTestAccessDenied?.call();
       }
       throw ApiException(
         message.isEmpty ? '请求失败' : message,
-        status: response.statusCode,
+        status: status,
         code: errorCode,
       );
     }
 
     return decoded['data'];
+  }
+
+  /// 清空登录态并通知全局：先让 Session 把用户置空，再触发「登录已过期」提示。
+  Future<void> _expireSession() async {
+    // 原本没有 token 时说明用户本来就没登录，不弹「已过期」打扰游客。
+    final hadToken = TokenStore.hasToken;
+    await TokenStore.clear();
+    onUnauthorized?.call();
+    if (hadToken) onSessionExpired?.call();
   }
 
   static int? _toInt(dynamic value) {

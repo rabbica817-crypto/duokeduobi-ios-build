@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/api_exception.dart';
 import '../api/config.dart';
@@ -47,6 +51,29 @@ class _TopicComposePageState extends State<TopicComposePage> {
   /// 正在上传的本地图片路径，用来显示占位和禁用按钮。
   final List<String> _uploading = [];
 
+  /// 草稿 key 前缀：新帖和「编辑某帖」分开存，互不覆盖。
+  static const String _newDraftKey = 'topic.draft.new';
+
+  /// 新帖固定一个 key；编辑时带上 topicId，确保不会串用别的帖子草稿。
+  String get _draftKey => widget.editing == null
+      ? _newDraftKey
+      : 'topic.draft.edit.${widget.editing!.id}';
+
+  /// 自动保存草稿的防抖计时器：停止输入约 500ms 后落盘。
+  Timer? _draftTimer;
+
+  /// 已确认离开（或发布成功），此后不再写草稿。
+  bool _leaving = false;
+
+  /// 离开确认弹窗是否正在显示，避免重复弹。
+  bool _askingLeave = false;
+
+  /// 当前页面所在的 ModalRoute，用来临时挂 LocalHistoryEntry。
+  ModalRoute<dynamic>? _route;
+
+  /// 拦截系统返回时垫在路由上的 entry，见 [_holdPopShield]。
+  LocalHistoryEntry? _popShield;
+
   /// 单张上限 10MB，和 bbs-go 的 UploadMaxBytes 对齐。
   static const int _maxImageBytes = 10 * 1024 * 1024;
 
@@ -75,11 +102,33 @@ class _TopicComposePageState extends State<TopicComposePage> {
       _tags.text = editing.tags.join(' ');
       _images.addAll(editing.imageList.map((e) => e.url));
     }
+    // 标题 / 正文 / 标签变化后防抖落草稿（分类在选中的地方单独触发）
+    _title.addListener(_scheduleDraftSave);
+    _content.addListener(_scheduleDraftSave);
+    _tags.addListener(_scheduleDraftSave);
     _loadCategories();
+    // 首帧后再查草稿，避免在 build 期间弹窗
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeRestoreDraft());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 系统返回时要往路由上挂 LocalHistoryEntry，这里缓存一下
+    _route = ModalRoute.of<dynamic>(context);
   }
 
   @override
   void dispose() {
+    _draftTimer?.cancel();
+    _draftTimer = null;
+    // 兜底：如果没走「保留草稿」的确认流程就被外部 pop 掉（例如
+    // AppScaffold 在 Android < 15 上抢先关页面），也把当前内容留一份。
+    if (!_leaving) {
+      // _buildDraft 是同步的，在控制器 dispose 之前取好快照
+      final draft = _buildDraft();
+      if (draft != null) unawaited(_saveDraft(draft));
+    }
     _title.dispose();
     _content.dispose();
     _tags.dispose();
@@ -140,6 +189,227 @@ class _TopicComposePageState extends State<TopicComposePage> {
     final ok = await Navigator.of(context)
         .push<bool>(MaterialPageRoute(builder: (context) => const LoginPage()));
     if (ok == true && mounted) setState(() {});
+  }
+
+  // ─────────────────────────── 草稿 ───────────────────────────
+
+  /// 输入变化：500ms 内的连续输入只落一次盘。
+  void _scheduleDraftSave() {
+    if (_leaving) return;
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 500), () {
+      _draftTimer = null;
+      unawaited(_persistDraft());
+    });
+  }
+
+  /// 当前内容是否有必要存草稿 / 拦返回。
+  ///
+  /// 新帖：标题、正文、标签任意一个非空。
+  /// 编辑：和原帖比有改动（只是打开看一眼退出，不算未完成内容）。
+  bool get _hasDraftableContent {
+    final title = _title.text.trim();
+    final content = _content.text.trim();
+    final tags = _tags.text.trim();
+    final editing = widget.editing;
+    if (editing == null) {
+      return title.isNotEmpty || content.isNotEmpty || tags.isNotEmpty;
+    }
+    final originCategory = editing.category?.id ?? widget.preselectedCategoryId;
+    return title != editing.title.trim() ||
+        content != editing.content.trim() ||
+        tags != editing.tags.join(' ').trim() ||
+        _categoryId != originCategory;
+  }
+
+  /// 同步生成草稿快照；没有可保存内容时返回 null。
+  _TopicDraft? _buildDraft() {
+    if (!_hasDraftableContent) return null;
+    return _TopicDraft(
+      title: _title.text,
+      content: _content.text,
+      tags: _tags.text,
+      categoryId: _categoryId,
+      savedAt: DateTime.now(),
+      topicId: widget.editing?.id,
+    );
+  }
+
+  /// 写入草稿；内容为空时顺手清掉旧草稿。
+  Future<void> _persistDraft() async {
+    if (_leaving) return;
+    final draft = _buildDraft();
+    final prefs = await SharedPreferences.getInstance();
+    // 取实例期间可能已经发布 / 退出，别再把草稿写回去
+    if (_leaving) return;
+    if (draft == null) {
+      await prefs.remove(_draftKey);
+    } else {
+      await prefs.setString(_draftKey, jsonEncode(draft.toJson()));
+    }
+  }
+
+  Future<void> _saveDraft(_TopicDraft draft) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_draftKey, jsonEncode(draft.toJson()));
+  }
+
+  Future<void> _clearDraft() async {
+    _draftTimer?.cancel();
+    _draftTimer = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_draftKey);
+  }
+
+  /// 进页面时检查草稿：存在且内容非空就问「恢复还是丢弃」。
+  Future<void> _maybeRestoreDraft() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_draftKey);
+    if (raw == null) return;
+    final draft = _TopicDraft.decode(raw);
+    // 草稿必须属于当前目标（新帖 / 这篇帖子），解析失败或串了就清掉
+    if (draft == null || draft.isEmpty || draft.topicId != widget.editing?.id) {
+      await prefs.remove(_draftKey);
+      return;
+    }
+    if (!mounted) return;
+    final restore = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('发现未完成的草稿'),
+        content: Text('上次编辑于 ${_formatDraftTime(draft.savedAt)}，是否恢复？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('丢弃'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('恢复草稿'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (restore == true) {
+      setState(() {
+        _title.text = draft.title;
+        _content.text = draft.content;
+        _tags.text = draft.tags;
+        final categoryId = draft.categoryId;
+        if (categoryId != null && categoryId.isNotEmpty) {
+          // 分区列表还没回来时先按草稿填，回来后 _loadCategories 会校验
+          final usable =
+              _categories.isEmpty ||
+              (_categories.any((c) => c.id == categoryId) &&
+                  !_lockedCategoryIds.contains(categoryId));
+          if (usable) _categoryId = categoryId;
+        }
+      });
+    } else if (restore == false) {
+      await _clearDraft();
+    }
+    // restore == null（点空白 / 返回键）：草稿保留，等用户下次再决定
+  }
+
+  String _formatDraftTime(DateTime time) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${time.month}月${time.day}日 ${two(time.hour)}:${two(time.minute)}';
+  }
+
+  // ───────────────────────── 离开保护 ─────────────────────────
+
+  /// 系统返回：PopScope 先拦下，先垫防强制 pop 的 entry，再弹确认框。
+  void _onPopInvoked(bool didPop, Object? result) {
+    if (didPop) return;
+    _holdPopShield();
+    // 放到微任务里：先让外层 AppScaffold 那次强制 pop 走完，再 push 弹窗
+    Future<void>.microtask(() {
+      if (mounted) _handleLeaveRequest();
+    });
+  }
+
+  /// 在路由上垫一个 LocalHistoryEntry。
+  ///
+  /// AppScaffold 在 Android < 15 上会给每页再包一层 PopScope，系统返回时
+  /// 它直接 `Navigator.pop()`，会抢在我们的确认框之前把页面关掉（外层拦不住）。
+  /// 垫上这层 entry 后，那次 pop 只会消耗 entry、页面留下，决定权回到这里。
+  void _holdPopShield() {
+    final route = _route;
+    if (route == null || _popShield != null) return;
+    late final LocalHistoryEntry entry;
+    entry = LocalHistoryEntry(
+      onRemove: () {
+        if (_popShield == entry) _popShield = null;
+      },
+    );
+    _popShield = entry;
+    route.addLocalHistoryEntry(entry);
+  }
+
+  void _releasePopShield() {
+    final entry = _popShield;
+    if (entry == null) return;
+    _popShield = null;
+    _route?.removeLocalHistoryEntry(entry);
+  }
+
+  /// 关闭按钮 / 系统返回共用：有内容先确认，没内容直接退出。
+  Future<void> _handleLeaveRequest() async {
+    if (!mounted || _leaving || _askingLeave) return;
+    if (!_hasDraftableContent) {
+      _popPage();
+      return;
+    }
+    _askingLeave = true;
+    final choice = await showDialog<_LeaveChoice>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('内容还没发布'),
+        content: const Text('退出后可以恢复这篇内容，也可以直接丢弃。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _LeaveChoice.stay),
+            child: const Text('继续编辑'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _LeaveChoice.keepDraft),
+            child: const Text('保留草稿并退出'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _LeaveChoice.discard),
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('丢弃并退出'),
+          ),
+        ],
+      ),
+    );
+    _askingLeave = false;
+    if (!mounted) return;
+    switch (choice) {
+      case _LeaveChoice.keepDraft:
+        await _persistDraft();
+        if (!mounted) return;
+        _popPage();
+      case _LeaveChoice.discard:
+        await _clearDraft();
+        if (!mounted) return;
+        _popPage();
+      case _LeaveChoice.stay:
+      case null:
+        // 继续编辑：把垫片撤掉，恢复成正常页面
+        _releasePopShield();
+    }
+  }
+
+  /// 退出页面：标记 _leaving，撤掉垫片，再按原逻辑 pop。
+  void _popPage([Object? result]) {
+    if (!mounted) return;
+    _leaving = true;
+    _draftTimer?.cancel();
+    _draftTimer = null;
+    _releasePopShield();
+    Navigator.of(context).pop(result);
   }
 
   /// 选图并上传。上传成功才进 _images，失败只提示不阻塞。
@@ -297,7 +567,13 @@ class _TopicComposePageState extends State<TopicComposePage> {
         );
       }
       if (!mounted) return;
-      Navigator.of(context).pop(true);
+      // 发布成功：草稿没有保留价值了，清掉再退出。
+      // 本地存储失败不该影响「已经发布成功」这个结果，所以单独兜住。
+      try {
+        await _clearDraft();
+      } catch (_) {}
+      if (!mounted) return;
+      _popPage(true);
     } on ApiException catch (e) {
       _toast(e.message);
     } catch (_) {
@@ -312,13 +588,13 @@ class _TopicComposePageState extends State<TopicComposePage> {
     final palette = AppPalette.of(context);
     final loggedIn = Session.instance.isLoggedIn;
 
-    return AppScaffold(
+    final page = AppScaffold(
       appBar: AppBar(
         title: Text(widget.editing == null ? '发帖' : '编辑帖子'),
         leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
+          onPressed: _handleLeaveRequest,
           icon: const Icon(Icons.close_rounded, size: 22),
-          tooltip: '取消',
+          tooltip: '关闭',
         ),
         actions: [
           TextButton(
@@ -390,7 +666,11 @@ class _TopicComposePageState extends State<TopicComposePage> {
                       loading: _loadingCategories,
                       lockedIds: _lockedCategoryIds,
                       onLockedTap: () => _toast('仅管理员可发布公告'),
-                      onChanged: (value) => setState(() => _categoryId = value),
+                      onChanged: (value) {
+                        setState(() => _categoryId = value);
+                        // 分区也是草稿的一部分
+                        _scheduleDraftSave();
+                      },
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
@@ -441,6 +721,72 @@ class _TopicComposePageState extends State<TopicComposePage> {
               ),
       ),
     );
+
+    // 拦系统返回：canPop 恒为 false，是否真的离开交给确认弹窗决定。
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: _onPopInvoked,
+      child: page,
+    );
+  }
+}
+
+/// 离开时的三个选择。
+enum _LeaveChoice { keepDraft, stay, discard }
+
+/// 本地草稿快照：只存能恢复的输入字段，不碰发布请求。
+class _TopicDraft {
+  const _TopicDraft({
+    required this.title,
+    required this.content,
+    required this.tags,
+    required this.categoryId,
+    required this.savedAt,
+    required this.topicId,
+  });
+
+  final String title;
+  final String content;
+  final String tags;
+  final String? categoryId;
+  final DateTime savedAt;
+
+  /// null 表示新帖；非空表示编辑该 topicId 的帖子。
+  final String? topicId;
+
+  /// 只选过分区之类的空草稿，不值得提示恢复。
+  bool get isEmpty =>
+      title.trim().isEmpty && content.trim().isEmpty && tags.trim().isEmpty;
+
+  Map<String, Object?> toJson() => {
+        'title': title,
+        'content': content,
+        'tags': tags,
+        'categoryId': categoryId,
+        'savedAt': savedAt.millisecondsSinceEpoch,
+        'topicId': topicId,
+      };
+
+  static _TopicDraft? decode(String raw) {
+    try {
+      final data = jsonDecode(raw);
+      if (data is! Map) return null;
+      final topicId = data['topicId'];
+      final savedAt = data['savedAt'];
+      return _TopicDraft(
+        title: data['title'] is String ? data['title'] as String : '',
+        content: data['content'] is String ? data['content'] as String : '',
+        tags: data['tags'] is String ? data['tags'] as String : '',
+        categoryId:
+            data['categoryId'] is String ? data['categoryId'] as String : null,
+        savedAt: DateTime.fromMillisecondsSinceEpoch(
+          savedAt is num ? savedAt.toInt() : 0,
+        ),
+        topicId: topicId is String ? topicId : null,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }
 

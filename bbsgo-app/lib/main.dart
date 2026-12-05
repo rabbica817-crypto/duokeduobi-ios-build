@@ -25,6 +25,7 @@ final GlobalKey<NavigatorState> bbsgoNavigatorKey = GlobalKey<NavigatorState>();
 
 bool _testDeniedShown = false;
 bool _loginShown = false;
+bool _loginExpiredShown = false;
 bool _whitelistChecking = false;
 
 /// 非白名单 / 非测试包访问测试服数据时的统一处理：
@@ -63,6 +64,36 @@ void _handleTestAccessDenied() {
   ).whenComplete(() => _testDeniedShown = false);
 }
 
+/// 登录过期（401）的全局提示：同一时间只弹一次。
+/// 登录成功后登录页会自行 pop，自然回到原页面，原页面输入内容不受影响。
+void _handleLoginExpired() {
+  final context = bbsgoNavigatorKey.currentContext;
+  // 启动早期导航树可能还没建好，context 为空时直接跳过，避免崩溃。
+  if (context == null || _loginExpiredShown) return;
+  _loginExpiredShown = true;
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => AlertDialog(
+      content: const Text(ApiClient.unauthorizedMessage),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.of(ctx).pop();
+            final nav = bbsgoNavigatorKey.currentState;
+            if (nav == null) return;
+            // 只压入登录页，不重建当前页面，返回后输入框内容还在。
+            nav.push<bool>(
+              MaterialPageRoute(builder: (_) => const LoginPage()),
+            );
+          },
+          child: const Text('去登录'),
+        ),
+      ],
+    ),
+  ).whenComplete(() => _loginExpiredShown = false);
+}
+
 /// 登录后校验一次测试服白名单；无权限直接走退出弹窗。
 Future<void> _enforceTestWhitelist() async {
   if (!ApiConfig.testMode) return;
@@ -90,6 +121,7 @@ Future<void> main() async {
   // 测试服就会误判成「没有白名单」。
   await TokenStore.load();
   ApiClient.onTestAccessDenied = _handleTestAccessDenied;
+  ApiClient.onSessionExpired = _handleLoginExpired;
 
   // 预加载液态玻璃的 shader 字节码到内存。
   //

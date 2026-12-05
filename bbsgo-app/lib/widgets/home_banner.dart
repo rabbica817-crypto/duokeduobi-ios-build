@@ -146,7 +146,9 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
         : '${ApiConfig.serviceBase}${raw.startsWith('/') ? raw : '/$raw'}';
     _navigating = true;
     try {
-      await BrowserLauncher.open(url);
+      // 返回 false 表示没能拉起浏览器（只复制到了剪贴板），提示用户手动粘贴。
+      final opened = await BrowserLauncher.open(url);
+      if (!opened && mounted) _toast('链接已复制到剪贴板');
     } finally {
       _navigating = false;
     }

@@ -29,6 +29,15 @@ class ApiConfig {
     defaultValue: 'http://61.164.242.190:30456',
   );
 
+  /// 论坛网页版地址（bbs-go 自带页面，帖子路径 `/topic/<id>`）。
+  ///
+  /// 不能复用 [forumBase]：30455 是 App 的旁路网关，只代理 /api、/res，
+  /// 直接打开 /topic/... 不会渲染帖子。
+  static const String webBase = String.fromEnvironment(
+    'BBSGO_WEB_BASE',
+    defaultValue: 'http://61.164.242.190:30457',
+  );
+
   /// 把接口里的相对路径（/res/uploads/...）补成完整图片地址。
   static String media(String? raw) {
     if (raw == null || raw.isEmpty) return '';

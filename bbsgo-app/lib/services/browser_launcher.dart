@@ -10,7 +10,7 @@ import 'package:flutter/services.dart';
 /// 零依赖）。3.0.1 整包会补上 `bbsgo/browser` 原生通道，届时同一份
 /// Dart 代码会优先走正经的 ACTION_VIEW，不用再发一次补丁。
 ///
-/// 顺序：原生通道（3.0.1+） → am 命令（3.0.0 补丁） → 复制链接（兜底）。
+/// 顺序：原生通道（3.0.1+） → Windows `cmd start` / Android am 命令 → 复制链接（兜底）。
 /// 返回 true = 已拉起浏览器；false = 只做到了复制链接，需要用户手动粘贴。
 class BrowserLauncher {
   BrowserLauncher._();
@@ -30,7 +30,22 @@ class BrowserLauncher {
       // 通道返回了非预期类型，也继续降级
     }
 
-    // ---- 2. 系统 am 命令（补丁里唯一不改原生代码的办法）----
+    // ---- 2. Windows：用 cmd start 拉起系统默认浏览器 ----
+    // 桌面端没有 bbsgo/browser 通道，start 是唯一的纯 Dart 办法。
+    // 第三个参数传空串，占住 start 的「窗口标题」位，避免 URL 被当成标题。
+    if (Platform.isWindows) {
+      try {
+        final result = await Process.run(
+          'cmd',
+          ['/c', 'start', '', url],
+        ).timeout(const Duration(seconds: 6));
+        if (result.exitCode == 0) return true;
+      } catch (_) {
+        // 没有关联浏览器 / cmd 被策略拦了，走兜底复制
+      }
+    }
+
+    // ---- 3. 系统 am 命令（补丁里唯一不改原生代码的办法）----
     if (Platform.isAndroid) {
       try {
         // am 是 shell 脚本，必须用 sh -c 起；URL 用单引号包住并转义内部单引号。
@@ -54,7 +69,7 @@ class BrowserLauncher {
       }
     }
 
-    // ---- 3. 兜底：把链接放进剪贴板，用户粘到浏览器即可 ----
+    // ---- 4. 兜底：把链接放进剪贴板，用户粘到浏览器即可 ----
     await copy(url);
     return false;
   }

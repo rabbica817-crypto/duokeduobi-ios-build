@@ -212,7 +212,7 @@ class MePageState extends State<MePage> {
           child: ListView.separated(
             shrinkWrap: true,
             itemCount: catalog.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
             itemBuilder: (_, i) {
               final t = catalog[i];
               final id = t['id'] as String? ?? '';
@@ -1767,8 +1767,25 @@ class _NotifyRowState extends State<_NotifyRow> {
     await _load();
   }
 
+  /// Windows 桌面端没有通知插件：点一下只给说明，不做任何系统调用。
+  void _windowsUnsupported() {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Windows 版暂未接入通知')));
+  }
+
   @override
   Widget build(BuildContext context) {
+    // Windows 端没有 bbsgo/notification 原生实现，入口禁用以防「点了没反应」，
+    // 尾注说明原因，行样式与其他菜单保持一致。
+    if (Platform.isWindows) {
+      return _MenuRow(
+        icon: Icons.notifications_none_rounded,
+        label: '通知提醒',
+        trailing: '暂未接入',
+        onTap: _windowsUnsupported,
+      );
+    }
     return _MenuRow(
       icon: Icons.notifications_none_rounded,
       label: '通知提醒',

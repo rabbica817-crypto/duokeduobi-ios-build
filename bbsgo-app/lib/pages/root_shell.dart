@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
+import '../api/friend_api.dart';
 import '../services/apk_updater.dart';
 import '../services/notice_watcher.dart';
 import '../services/oppo_push_service.dart';
@@ -33,8 +35,22 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
   final GlobalKey<ShopPageState> _shopKey = GlobalKey<ShopPageState>();
   final GlobalKey<MePageState> _meKey = GlobalKey<MePageState>();
 
-  /// 未读角标位：后续接入消息接口后改成状态字段即可，0 表示不显示。
-  static const int _unread = 0;
+  /// 世界频道未读数（私信 + 好友申请之和），来自 `/friend-api/bootstrap`。
+  /// 0 表示不显示角标。
+  int _friendUnread = 0;
+
+  /// 「我的」系统通知未读数。
+  ///
+  /// NoticeWatcher 只负责把新通知弹到系统通知栏，不对外暴露未读总数，
+  /// 目前没有可靠数据源，保持 0（不显示角标），不造假数字。
+  static const int _noticeUnread = 0;
+
+  /// 好友未读的定时刷新器，页面销毁时取消。
+  Timer? _unreadTimer;
+  bool _unreadLoading = false;
+
+  /// 首页「再按一次退出」：最近一次按下返回键的时间。
+  DateTime? _lastExitAt;
 
   @override
   void initState() {
@@ -43,6 +59,7 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
     // 登录态一变就试一次礼包：启动时 main 里已经在恢复登录，
     // 恢复完 notifyListeners 会把这里叫醒，不用额外轮询。
     Session.instance.addListener(_onSessionChanged);
+    _startUnreadPolling();
     // 首帧之后再问权限：启动瞬间弹系统框会盖住开屏，体验很差
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _setupNotifications();
@@ -56,13 +73,48 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _unreadTimer?.cancel();
     Session.instance.removeListener(_onSessionChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   void _onSessionChanged() {
-    if (Session.instance.isLoggedIn) _claimReward();
+    if (Session.instance.isLoggedIn) {
+      _claimReward();
+      // 刚登录（或启动时恢复登录完成）立刻补一次未读，不用等下一个 30 秒。
+      unawaited(_refreshFriendUnread());
+    } else if (_friendUnread != 0) {
+      setState(() => _friendUnread = 0);
+    }
+  }
+
+  /// 每 30 秒拉一次好友快照，更新世界频道的未读角标。
+  ///
+  /// 定时器生命周期跟随 RootShell；真正发请求前还会再判一次登录态，
+  /// 未登录或网络失败都静默跳过。
+  void _startUnreadPolling() {
+    _unreadTimer?.cancel();
+    _unreadTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      unawaited(_refreshFriendUnread());
+    });
+  }
+
+  Future<void> _refreshFriendUnread() async {
+    if (!Session.instance.isLoggedIn) return;
+    if (_unreadLoading) return;
+    _unreadLoading = true;
+    try {
+      final boot = await FriendApi.bootstrap();
+      if (!mounted) return;
+      if (boot.unread != _friendUnread) {
+        setState(() => _friendUnread = boot.unread);
+      }
+    } catch (_) {
+      // 网络抖动不打扰用户，等下一轮
+    } finally {
+      _unreadLoading = false;
+    }
   }
 
   /// 静默领取热更新礼包；真发到账了才弹提示，失败由 RewardClaimer 自己安排重试。
@@ -91,6 +143,8 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       // 切回前台就查一次众测通知；不再问权限（问过一次了）
       NoticeWatcher.check();
+      // 后台期间定时器可能被系统挂起，回前台补一次未读
+      unawaited(_refreshFriendUnread());
       // 上次因为断网没领到的话，这里补一次（内部有冷却，不会真去打接口）
       _claimReward();
       // 更新轮询：整包 + 补丁，内部各有冷却，不会每次切前台都去敲网络。
@@ -154,6 +208,46 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
     );
   }
 
+  /// 安卓返回键：非首页 Tab 先切回首页；已在首页则「再按一次退出」。
+  void _handleBackPressed() {
+    if (_index != 0) {
+      _lastExitAt = null;
+      _select(0);
+      return;
+    }
+    final now = DateTime.now();
+    final last = _lastExitAt;
+    if (last != null && now.difference(last) <= const Duration(seconds: 2)) {
+      SystemNavigator.pop();
+      return;
+    }
+    _lastExitAt = now;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('再按一次退出'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  /// iOS 有自己的返回手势，不拦截；只在安卓生效。
+  ///
+  /// AppScaffold 在 Android<15 也包了一层 PopScope（把系统返回收进 Dart 层），
+  /// 这里只负责「返回之后做什么」，不改它的 canPop 策略。
+  Widget _wrapBackGuard(Widget child) {
+    if (!Platform.isAndroid) return child;
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBackPressed();
+      },
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -174,50 +268,58 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
     // 和桌面版保持一致。手机继续用悬浮玻璃底栏。
     final wide = useDesktopLayout(context);
     if (wide) {
-      return AppScaffold(
-        fullWidth: true,
-        body: SafeArea(
-          child: Row(
-            children: [
-              _DesktopSideNav(
-                index: _index,
-                unread: _unread,
-                palette: palette,
-                onSelect: _select,
-              ),
-              Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1200),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: double.infinity,
-                      child: pages,
+      return _wrapBackGuard(
+        AppScaffold(
+          fullWidth: true,
+          backCompat: false,
+          body: SafeArea(
+            child: Row(
+              children: [
+                _DesktopSideNav(
+                  index: _index,
+                  unread: _friendUnread,
+                  noticeUnread: _noticeUnread,
+                  palette: palette,
+                  onSelect: _select,
+                ),
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1200),
+                      child: SizedBox(
+                        width: double.infinity,
+                        height: double.infinity,
+                        child: pages,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
     }
 
-    return AppScaffold(
-      body: pages,
-      // 底部导航做成悬浮的液态玻璃胶囊。
-      //
-      // 规范里玻璃只给「悬浮的导航与控制层」，这正是它的用武之地：
-      // 内容从下面滚过去，玻璃边缘把背景微微弯折，一眼能看出是浮在上面的。
-      //
-      // 用 GlassTabBar 而不是 NavigationBar + BackdropFilter 自己糊：
-      // 自带共享 backdrop 采集（GlassBackdropGroup），多个按钮只读一次背景，
-      // 比每个按钮各套一层 BackdropFilter 省一半 GPU。
-      bottomNavigationBar: _GlassNavBar(
-        index: _index,
-        unread: _unread,
-        palette: palette,
-        onSelect: _select,
+    return _wrapBackGuard(
+      AppScaffold(
+        body: pages,
+        backCompat: false,
+        // 底部导航做成悬浮的液态玻璃胶囊。
+        //
+        // 规范里玻璃只给「悬浮的导航与控制层」，这正是它的用武之地：
+        // 内容从下面滚过去，玻璃边缘把背景微微弯折，一眼能看出是浮在上面的。
+        //
+        // 用 GlassTabBar 而不是 NavigationBar + BackdropFilter 自己糊：
+        // 自带共享 backdrop 采集（GlassBackdropGroup），多个按钮只读一次背景，
+        // 比每个按钮各套一层 BackdropFilter 省一半 GPU。
+        bottomNavigationBar: _GlassNavBar(
+          index: _index,
+          unread: _friendUnread,
+          noticeUnread: _noticeUnread,
+          palette: palette,
+          onSelect: _select,
+        ),
       ),
     );
   }
@@ -231,14 +333,20 @@ class _DesktopSideNav extends StatelessWidget {
   const _DesktopSideNav({
     required this.index,
     required this.unread,
+    required this.noticeUnread,
     required this.palette,
     required this.onSelect,
   });
 
   final int index;
-  final int unread;
   final AppPalette palette;
   final ValueChanged<int> onSelect;
+
+  /// 世界频道未读（私信 + 好友申请）。
+  final int unread;
+
+  /// 「我的」系统通知未读（暂无可靠数据源，通常为 0）。
+  final int noticeUnread;
 
   @override
   Widget build(BuildContext context) {
@@ -284,6 +392,7 @@ class _DesktopSideNav extends StatelessWidget {
             label: '世界频道',
             selected: index == 1,
             palette: palette,
+            badge: unread,
             onTap: () => onSelect(1),
           ),
           _DesktopNavItem(
@@ -298,7 +407,7 @@ class _DesktopSideNav extends StatelessWidget {
             label: '我的',
             selected: index == 3,
             palette: palette,
-            badge: unread,
+            badge: noticeUnread,
             onTap: () => onSelect(3),
           ),
           const Spacer(),
@@ -394,7 +503,7 @@ class _DesktopNavItem extends StatelessWidget {
 /// 单独抽出来是因为它要同时满足三件事：
 ///   1. 玻璃材质（GlassTabBar）
 ///   2. 安全区留白（底下有手势条，不能贴边）
-///   3. 「我的」标签带未读数角标
+///   3. 「世界频道」带好友未读角标、「我的」带系统通知未读角标
 ///
 /// 图标全部复用基线里已有的，**不要换成新图标**——
 /// 新图标会让 MaterialIcons 字体从 7096 字节变大，补丁直接发不出去。
@@ -402,14 +511,27 @@ class _GlassNavBar extends StatelessWidget {
   const _GlassNavBar({
     required this.index,
     required this.unread,
+    required this.noticeUnread,
     required this.palette,
     required this.onSelect,
   });
 
   final int index;
   final int unread;
+
+  /// 「我的」系统通知未读（暂无可靠数据源，通常为 0）。
+  final int noticeUnread;
   final AppPalette palette;
   final ValueChanged<int> onSelect;
+
+  /// 带数字角标的图标；0 不显示，超过 99 显示 99+。
+  Widget _badgedIcon(IconData icon, int count) {
+    return Badge(
+      isLabelVisible: count > 0,
+      label: Text(count > 99 ? '99+' : '$count'),
+      child: Icon(icon),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -423,17 +545,13 @@ class _GlassNavBar extends StatelessWidget {
         onTabSelected: onSelect,
         tabs: [
           const GlassTab(icon: Icon(Icons.home_outlined), label: '首页'),
-          const GlassTab(
-            icon: Icon(Icons.forum_outlined),
+          GlassTab(
+            icon: _badgedIcon(Icons.forum_outlined, unread),
             label: '世界频道',
           ),
           const GlassTab(icon: Icon(Icons.storefront_outlined), label: '商城'),
           GlassTab(
-            icon: Badge(
-              isLabelVisible: unread > 0,
-              label: Text(unread > 99 ? '99+' : '$unread'),
-              child: const Icon(Icons.person_outline_rounded),
-            ),
+            icon: _badgedIcon(Icons.person_outline_rounded, noticeUnread),
             label: '我的',
           ),
         ],

@@ -25,8 +25,8 @@ const bool kIsTestBuild =
     bool.fromEnvironment('BBSGO_TEST_BUILD', defaultValue: false);
 
 /// 正式服版本基准（scripts/check-version.mjs 读这两个常量做一致性检查）。
-const String kBaseAppVersion = '8.8.8';
-const int kBaseAppBuild = 88800;
+const String kBaseAppVersion = '3.6.0';
+const int kBaseAppBuild = 3600;
 
 const String kAppVersion = kIsTestBuild ? '8.8.8' : kBaseAppVersion;
 const int kAppBuild = kIsTestBuild ? 88800 : kBaseAppBuild;

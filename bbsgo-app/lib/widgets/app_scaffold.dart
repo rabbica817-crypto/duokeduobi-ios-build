@@ -21,6 +21,7 @@ class AppScaffold extends StatelessWidget {
     this.resizeToAvoidBottomInset,
     this.floatingActionButton,
     this.fullWidth = false,
+    this.backCompat = true,
   });
 
   final Widget body;
@@ -35,6 +36,12 @@ class AppScaffold extends StatelessWidget {
   /// 默认在 Windows 上把内容收窄到 1000px 居中，避免正文横跨整屏；
   /// 管理后台、合同签名等需要大画布的页面传 true。
   final bool fullWidth;
+
+  /// 是否启用 Android < 15 的预测返回兼容层。
+  ///
+  /// 根页面（RootShell）自己要接管返回键（切 Tab / 再按退出），
+  /// 传 false 避免兼容层抢先 `SystemNavigator.pop()` 直接退出 App。
+  final bool backCompat;
 
   @override
   Widget build(BuildContext context) {
@@ -87,7 +94,7 @@ class AppScaffold extends StatelessWidget {
     //
     // 这只是缓解——真正关掉预测返回必须改 AndroidManifest，
     // 那要发整包。见 knowledge-base/25。
-    if (shouldAvoidPredictiveBack) {
+    if (backCompat && shouldAvoidPredictiveBack) {
       scaffold = PopScope<Object?>(
         // canPop: false 只是「不让系统直接 pop」，不是「禁止返回」；
         // onPopInvokedWithResult 里我们自己调 maybePop，行为不变。

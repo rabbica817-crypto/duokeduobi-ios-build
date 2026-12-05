@@ -1,11 +1,13 @@
 ﻿import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
 import '../api/api_exception.dart';
 import '../api/config.dart';
 import '../api/endpoints.dart';
+import '../api/report_api.dart';
 import '../models/comment.dart';
 import '../models/topic.dart';
 import '../services/image_picker.dart';
@@ -20,6 +22,7 @@ import 'user_profile_page.dart';
 import '../widgets/rich_content.dart';
 import '../widgets/topic_image_grid.dart';
 import '../widgets/image_viewer.dart';
+import 'login_page.dart';
 import 'topic_compose_page.dart';
 
 class TopicDetailPage extends StatefulWidget {
@@ -67,6 +70,15 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
 
   /// 单张上限 10MB，和 bbs-go 的 UploadMaxBytes 对齐。
   static const int _maxImageBytes = 10 * 1024 * 1024;
+
+  /// 举报理由候选（单选）。
+  static const List<String> _reportReasons = [
+    '广告推广',
+    '色情低俗',
+    '辱骂攻击',
+    '违法违规',
+    '其他',
+  ];
 
   /// 生日彩蛋：作者是 JK* 且当天 11/27 → 🎂 下落。
   bool get _shouldShowBirthday {
@@ -279,14 +291,28 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
     return me.roles.any((r) => r == 'owner' || r == 'administrator');
   }
 
-  void _startReply(Comment c) {
-    final me = Session.instance.user;
-    if (me == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先登录')),
-      );
-      return;
-    }
+  /// 未登录时跳登录页，登录成功回到本页（push 登录页，不重建帖子页）。
+  Future<bool> _ensureLoggedIn() async {
+    if (Session.instance.isLoggedIn) return true;
+    final ok = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const LoginPage()),
+    );
+    if (!mounted) return false;
+    if (ok == true) setState(() {});
+    return Session.instance.isLoggedIn;
+  }
+
+  /// 点评论输入框：游客直接去登录，登录成功回到本页并聚焦输入框。
+  Future<void> _onCommentInputTap() async {
+    if (Session.instance.isLoggedIn) return;
+    final ok = await _ensureLoggedIn();
+    if (!ok || !mounted) return;
+    _commentFocus.requestFocus();
+  }
+
+  Future<void> _startReply(Comment c) async {
+    // 游客点「回复」同样直接跳登录，登录后继续进入回复状态
+    if (!await _ensureLoggedIn() || !mounted) return;
     final nickname = c.user?.nickname ?? '匿名';
     setState(() {
       _quoteId = c.id;
@@ -459,6 +485,143 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
     }
   }
 
+  /// 复制帖子链接。
+  ///
+  /// 指向 bbs-go 网页版的帖子页（`webBase/topic/<编码id>`），
+  /// 浏览器打开即可查看，不能复用只代理 /api 的 [ApiConfig.forumBase]。
+  Future<void> _copyTopicLink() async {
+    final id = _topic?.id ?? widget.topicId;
+    final url = '${ApiConfig.webBase}/topic/${Uri.encodeComponent(id)}';
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('链接已复制')),
+    );
+  }
+
+  /// 举报弹窗：单选理由 + 选填补充说明（最多 200 字）。
+  Future<void> _openReport() async {
+    final t = _topic;
+    if (t == null) return;
+    final controller = TextEditingController();
+    var reason = _reportReasons.first;
+    final result = await showDialog<({String reason, String detail})>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final palette = AppPalette.of(dialogContext);
+          return AlertDialog(
+            title: const Text('举报帖子'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final item in _reportReasons)
+                    InkWell(
+                      onTap: () => setDialogState(() => reason = item),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Row(
+                          children: [
+                            // 自绘单选圆点，避免引入新的图标资源
+                            Container(
+                              width: 18,
+                              height: 18,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  width: 1.5,
+                                  color: reason == item
+                                      ? palette.primary
+                                      : palette.line,
+                                ),
+                              ),
+                              child: reason == item
+                                  ? Center(
+                                      child: Container(
+                                        width: 9,
+                                        height: 9,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: palette.primary,
+                                        ),
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(item),
+                          ],
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: controller,
+                    maxLength: 200,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      hintText: '补充说明（选填）',
+                      border: OutlineInputBorder(),
+                      counterText: '',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(
+                  dialogContext,
+                  (reason: reason, detail: controller.text.trim()),
+                ),
+                child: const Text('提交举报'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    controller.dispose();
+    if (result == null || !mounted) return;
+    await _submitReport(t, result.reason, result.detail);
+  }
+
+  Future<void> _submitReport(Topic t, String reason, String detail) async {
+    try {
+      await ReportApi.submit(
+        targetType: 'topic',
+        targetId: t.id,
+        targetTitle: t.title,
+        reason: reason,
+        detail: detail,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('举报已提交，管理员会尽快处理')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.message.isEmpty ? '举报提交失败，请稍后重试' : e.message,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('举报提交失败，请稍后重试')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -491,6 +654,10 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
                   _toggleSticky();
                 } else if (value == 'recommend') {
                   _toggleRecommend();
+                } else if (value == 'copyLink') {
+                  _copyTopicLink();
+                } else if (value == 'report') {
+                  _openReport();
                 }
               },
               itemBuilder: (_) => [
@@ -508,6 +675,9 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
                     child: Text(t.recommend ? '取消推荐' : '推荐'),
                   ),
                 ],
+                // 普通用户可见的固定项
+                const PopupMenuItem(value: 'copyLink', child: Text('复制链接')),
+                const PopupMenuItem(value: 'report', child: Text('举报')),
               ],
             ),
         ],
@@ -739,7 +909,7 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: _commentImages.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
                   itemBuilder: (_, i) => _CommentThumb(
                     url: _commentImages[i],
                     onRemove: () {
@@ -757,8 +927,8 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: _uploadingImages,
-                  separatorBuilder: (_, __) => const SizedBox(width: 6),
-                  itemBuilder: (_, __) => const _CommentThumbUploading(),
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (_, _) => const _CommentThumbUploading(),
                 ),
               ),
             ),
@@ -768,10 +938,13 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
                 child: TextField(
                   controller: _commentController,
                   focusNode: _commentFocus,
+                  // 游客只读：点击输入框直接去登录，不再让用户先输入再失败
+                  readOnly: !Session.instance.isLoggedIn,
+                  onTap: _onCommentInputTap,
                   maxLines: null,
                   minLines: 1,
                   decoration: InputDecoration(
-                    hintText: '说点什么...',
+                    hintText: Session.instance.isLoggedIn ? '说点什么...' : '登录后参与评论',
                     hintStyle: TextStyle(color: palette.text3),
                     border: InputBorder.none,
                     isDense: true,
@@ -915,7 +1088,7 @@ class _CommentTile extends StatelessWidget {
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: comment.imageList.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 4),
+                      separatorBuilder: (_, _) => const SizedBox(width: 4),
                       itemBuilder: (_, i) {
                         final img = comment.imageList[i];
                         final fullUrl = ApiConfig.media(img.display);
@@ -1286,7 +1459,7 @@ class _BirthdayConfettiState extends State<_BirthdayConfetti>
     final sw = MediaQuery.of(context).size.width;
     return AnimatedBuilder(
       animation: _ctrl,
-      builder: (_, __) {
+      builder: (_, _) {
         return Stack(
           children: [
             for (final spec in _specs) _buildOne(spec, sw),

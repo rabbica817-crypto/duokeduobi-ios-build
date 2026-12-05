@@ -51,28 +51,34 @@ class Session extends ChangeNotifier {
     required String captchaId,
     required String captchaCode,
   }) async {
-    final result = await ForumApi.signIn(
-      username: username,
-      password: password,
-      captchaId: captchaId,
-      captchaCode: captchaCode,
-    );
-    await TokenStore.save(result.token);
-    var user = result.user;
-    if (user == null) {
-      try {
-        user = await ForumApi.currentUser();
-      } catch (_) {
-        user = null;
+    // 登录请求自身的 401 由登录页提示具体原因，不触发全局「登录已过期」。
+    ApiClient.beginAuthRequest();
+    try {
+      final result = await ForumApi.signIn(
+        username: username,
+        password: password,
+        captchaId: captchaId,
+        captchaCode: captchaCode,
+      );
+      await TokenStore.save(result.token);
+      var user = result.user;
+      if (user == null) {
+        try {
+          user = await ForumApi.currentUser();
+        } catch (_) {
+          user = null;
+        }
       }
+      _user = user;
+      _ready = true;
+      notifyListeners();
+      if (user == null) {
+        throw StateError('登录成功但未取到用户信息');
+      }
+      return user;
+    } finally {
+      ApiClient.endAuthRequest();
     }
-    _user = user;
-    _ready = true;
-    notifyListeners();
-    if (user == null) {
-      throw StateError('登录成功但未取到用户信息');
-    }
-    return user;
   }
 
   /// 注册。成功后 bbs-go 直接返回 token，所以这里和 signIn 一样
@@ -86,31 +92,37 @@ class Session extends ChangeNotifier {
     required String captchaId,
     required String captchaCode,
   }) async {
-    final result = await ForumApi.signUp(
-      username: username,
-      nickname: nickname,
-      email: email,
-      password: password,
-      rePassword: rePassword,
-      captchaId: captchaId,
-      captchaCode: captchaCode,
-    );
-    await TokenStore.save(result.token);
-    var user = result.user;
-    if (user == null) {
-      try {
-        user = await ForumApi.currentUser();
-      } catch (_) {
-        user = null;
+    // 注册请求自身的 401 由注册 / 登录页提示，不触发全局「登录已过期」。
+    ApiClient.beginAuthRequest();
+    try {
+      final result = await ForumApi.signUp(
+        username: username,
+        nickname: nickname,
+        email: email,
+        password: password,
+        rePassword: rePassword,
+        captchaId: captchaId,
+        captchaCode: captchaCode,
+      );
+      await TokenStore.save(result.token);
+      var user = result.user;
+      if (user == null) {
+        try {
+          user = await ForumApi.currentUser();
+        } catch (_) {
+          user = null;
+        }
       }
+      _user = user;
+      _ready = true;
+      notifyListeners();
+      if (user == null) {
+        throw StateError('注册成功但未取到用户信息');
+      }
+      return user;
+    } finally {
+      ApiClient.endAuthRequest();
     }
-    _user = user;
-    _ready = true;
-    notifyListeners();
-    if (user == null) {
-      throw StateError('注册成功但未取到用户信息');
-    }
-    return user;
   }
 
   Future<void> refreshUser() async {
