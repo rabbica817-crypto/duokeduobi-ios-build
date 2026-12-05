@@ -1,0 +1,34 @@
+﻿name: bbsgo_app
+description: "薪火计划论坛 · 原生 Android 客户端"
+publish_to: 'none'
+version: 3.6.0+3600
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  http: ^1.2.2
+  crypto: ^3.0.8
+  shared_preferences: ^2.3.2
+  cached_network_image: ^3.4.1
+  flutter_widget_from_html_core: ^0.15.2
+  flutter_markdown: ^0.7.5
+  cupertino_icons: ^1.0.8
+  shorebird_code_push: ^2.0.7
+  # 液态玻璃。零第三方依赖，只用 Flutter SDK + 自定义 fragment shader。
+  # 它自带 shader 资源，所以 3.2.0 必须是整包发布，不能只发补丁。
+  liquid_glass_widgets: ^1.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - shorebird.yaml

@@ -1,0 +1,350 @@
+name: 🍎 iOS Build + Shorebird Release/Patch
+
+on:
+  workflow_dispatch:
+    inputs:
+      do_shorebird:
+        description: 'Shorebird 操作？'
+        type: choice
+        options:
+          - 'release'   # 发 iOS release 基线（首次）
+          - 'patch'     # 发 iOS patch（热更新）
+          - 'skip'      # 只构建 IPA
+        required: false
+        default: 'release'
+      test_build:
+        description: '测试服构建（版本号 8.8.8 + BBSGO_TEST_BUILD=true）'
+        type: boolean
+        default: true
+      release_version:
+        description: 'Shorebird release 版本（如 3.6.0+3600；留空或 latest 表示最新）'
+        type: string
+        required: false
+        default: 'latest'
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  APP_PATH: bbsgo-app
+  SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+
+jobs:
+  ios-build:
+    name: 构建 + Shorebird（未签名）
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 🐦 Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 🌊 Setup Shorebird CLI
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+
+      - name: 🔐 Shorebird Auth
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          echo "Token present: $([ -n "$SHOREBIRD_TOKEN" ] && echo YES || echo NO)"
+          shorebird --version
+          shorebird account 2>&1 | head -5
+
+      # ── iOS 工程 ──────────────────────────────────────────────────
+      - working-directory: ${{ env.APP_PATH }}
+        run: flutter create --platforms=ios . || true
+
+      # ── 原生选图通道：与 Android 的 bbsgo/image 对齐 ────────────────
+      # iOS 工程是每次 flutter create 生成的，仓库里没有 ios 目录，
+      # 所以 AppDelegate 必须在构建时注入。不注入的话，Dart 侧
+      # MethodChannel('bbsgo/image') 在 iOS 上抛 MissingPluginException，
+      # 表现就是「点添加图片毫无反应」。
+      - name: 🖼️ Inject native image picker (bbsgo/image)
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          cat > ios/Runner/AppDelegate.swift <<'SWIFT'
+          import Flutter
+          import UIKit
+          import PhotosUI
+
+          @main
+          @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+            private var imageChannel: FlutterMethodChannel?
+            private var pendingImageResult: FlutterResult?
+
+            override func application(
+              _ application: UIApplication,
+              didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+            ) -> Bool {
+              return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+            }
+
+            // Flutter 3.50 起 iOS 走 UIScene + 隐式引擎，此时 didFinishLaunching 里
+            // window 是 nil，通道必须挂在 engineBridge 的 pluginRegistry 上，
+            // 否则 Dart 侧永远是 MissingPluginException（点了没反应）。
+            func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+              GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+
+              guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BbsgoImagePicker") else {
+                return
+              }
+              let channel = FlutterMethodChannel(
+                name: "bbsgo/image",
+                binaryMessenger: registrar.messenger()
+              )
+              channel.setMethodCallHandler { [weak self] call, result in
+                guard let self = self else {
+                  result(nil)
+                  return
+                }
+                switch call.method {
+                case "pick":
+                  self.pickImage(result: result)
+                case "clear":
+                  self.clearPickedImages(result: result)
+                default:
+                  result(FlutterMethodNotImplemented)
+                }
+              }
+              imageChannel = channel
+            }
+
+            private func pickedDirectory() -> URL {
+              let dir = FileManager.default
+                .urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("picked", isDirectory: true)
+              try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+              return dir
+            }
+
+            private func topViewController() -> UIViewController? {
+              var top: UIViewController?
+              if let root = window?.rootViewController {
+                top = root
+              } else if #available(iOS 13.0, *) {
+                for scene in UIApplication.shared.connectedScenes {
+                  guard let windowScene = scene as? UIWindowScene else { continue }
+                  if let root = windowScene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
+                    top = root
+                    break
+                  }
+                }
+              }
+              while let presented = top?.presentedViewController {
+                top = presented
+              }
+              return top
+            }
+
+            private func pickImage(result: @escaping FlutterResult) {
+              pendingImageResult = result
+              if #available(iOS 14.0, *) {
+                var config = PHPickerConfiguration()
+                config.filter = .images
+                config.selectionLimit = 1
+                let picker = PHPickerViewController(configuration: config)
+                picker.delegate = self
+                topViewController()?.present(picker, animated: true, completion: nil)
+              } else {
+                let picker = UIImagePickerController()
+                picker.sourceType = .photoLibrary
+                picker.delegate = self
+                topViewController()?.present(picker, animated: true, completion: nil)
+              }
+            }
+
+            private func finish(result: FlutterResult?, path: String?) {
+              pendingImageResult = nil
+              DispatchQueue.main.async {
+                result?(path)
+              }
+            }
+
+            private func saveImage(_ image: UIImage) -> String? {
+              guard let data = image.jpegData(compressionQuality: 0.9) else { return nil }
+              let file = pickedDirectory().appendingPathComponent(
+                "picked_\(Int(Date().timeIntervalSince1970 * 1000)).jpg"
+              )
+              do {
+                try data.write(to: file)
+                return file.path
+              } catch {
+                return nil
+              }
+            }
+
+            private func clearPickedImages(result: @escaping FlutterResult) {
+              let dir = pickedDirectory()
+              let files = (try? FileManager.default.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: nil
+              )) ?? []
+              for file in files {
+                try? FileManager.default.removeItem(at: file)
+              }
+              result(true)
+            }
+          }
+
+          @available(iOS 14.0, *)
+          extension AppDelegate: PHPickerViewControllerDelegate {
+            func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+              picker.dismiss(animated: true, completion: nil)
+              let result = pendingImageResult
+              guard let provider = results.first?.itemProvider,
+                    provider.canLoadObject(ofClass: UIImage.self) else {
+                finish(result: result, path: nil)
+                return
+              }
+              provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+                guard let self = self else { return }
+                let image = object as? UIImage
+                let path = image.flatMap { self.saveImage($0) }
+                self.finish(result: result, path: path)
+              }
+            }
+          }
+
+          extension AppDelegate: UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+            func imagePickerController(
+              _ picker: UIImagePickerController,
+              didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+            ) {
+              picker.dismiss(animated: true, completion: nil)
+              let result = pendingImageResult
+              let image = info[.originalImage] as? UIImage
+              finish(result: result, path: image.flatMap { saveImage($0) })
+            }
+
+            func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+              picker.dismiss(animated: true, completion: nil)
+              finish(result: pendingImageResult, path: nil)
+            }
+          }
+          SWIFT
+          echo "--- AppDelegate 注入结果 ---"
+          grep -n "bbsgo/image" ios/Runner/AppDelegate.swift
+
+      # ── 测试服版本号：pubspec 决定 Shorebird release 版本 ────────────
+      # iOS 用 8.8.8+88802 作为新基线（88800/88801 已存在：88801 的原生通道
+      # 挂在了 window 上，UIScene 下 window 为 nil，选图无效，必须换基线）。
+      - name: 🧪 Apply test build version (8.8.8)
+        if: ${{ github.event.inputs.test_build == 'true' }}
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          sed -i '' 's/^version: .*/version: 8.8.8+88803/' pubspec.yaml
+          grep '^version:' pubspec.yaml
+
+      # ── 放开 ATS：后端接口是 HTTP 明文，iOS 默认会静默拦截 ──────────
+      # 不加这一段，App 登录会表现为「输完账密毫无反应、不报错」。
+      - name: 🔓 Allow cleartext HTTP (ATS exception)
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          PLIST=ios/Runner/Info.plist
+          test -f "$PLIST" || { echo "Info.plist 不存在"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST"
+          # 相册权限：iOS 14+ 用 PHPicker 不弹权限，但 iOS 13 会走
+          # UIImagePickerController，没有这个 key 会直接崩。
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 需要使用相册来选择反馈截图" "$PLIST" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Set :NSPhotoLibraryUsageDescription 需要使用相册来选择反馈截图" "$PLIST"
+          echo "--- ATS 配置结果 ---"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$PLIST"
+          echo "--- 相册权限 ---"
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryUsageDescription" "$PLIST"
+
+      - working-directory: ${{ env.APP_PATH }}
+        run: flutter pub get
+
+      # ── 判定：push 时默认发 release；手动可改 ─────────────────────
+      - name: 🧭 Decide Shorebird mode
+        id: mode
+        run: |
+          if [ "${{ github.event.inputs.do_shorebird }}" != "" ]; then
+            MODE="${{ github.event.inputs.do_shorebird }}"
+          else
+            MODE="release"  # push 时默认发 release
+          fi
+          echo "mode=$MODE" >> $GITHUB_OUTPUT
+          echo "Mode: $MODE"
+
+      # ── Shorebird Release iOS 基线 ─────────────────────────────────
+      - name: 🏗️ Shorebird Release iOS
+        if: steps.mode.outputs.mode == 'release'
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          DEFINE=""
+          if [ "${{ github.event.inputs.test_build }}" = "true" ]; then
+            DEFINE="--dart-define=BBSGO_TEST_BUILD=true"
+          fi
+          shorebird release ios \
+            --no-codesign \
+            --flutter-version=dacfe2e5552bec9b1aa88591fc159fe9665e1a81 \
+            $DEFINE
+
+      # ── Shorebird Patch iOS ────────────────────────────────────────
+      - name: 🩹 Shorebird Patch iOS
+        if: steps.mode.outputs.mode == 'patch'
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          # patch 不支持 --flutter-version，用 CLI 自带的 Flutter 3.50.1 (dacfe2e555)
+          # --allow-asset-diffs：图标字体子集随代码变化会触发 asset diff，
+          # 补丁本身无法携带 asset；与 Android 保持一致的策略，放行并发布代码补丁。
+          DEFINE=""
+          if [ "${{ github.event.inputs.test_build }}" = "true" ]; then
+            DEFINE="--dart-define=BBSGO_TEST_BUILD=true"
+          fi
+          RELEASE="${{ github.event.inputs.release_version }}"
+          if [ -z "$RELEASE" ]; then
+            RELEASE="latest"
+          fi
+          echo "Release: $RELEASE"
+          shorebird patch ios \
+            --no-codesign \
+            --track=stable \
+            --allow-asset-diffs \
+            --release-version="$RELEASE" \
+            $DEFINE
+
+      # ── 仅构建 IPA ────────────────────────────────────────────────
+      - name: 🏗️ Flutter build ios
+        if: steps.mode.outputs.mode == 'skip'
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          DEFINE=""
+          if [ "${{ github.event.inputs.test_build }}" = "true" ]; then
+            DEFINE="--dart-define=BBSGO_TEST_BUILD=true"
+          fi
+          flutter build ios --release --no-codesign --no-pub $DEFINE
+
+      # ── 打包 IPA（所有模式都要这步）─────────────────────────────────
+      - name: 📦 Package unsigned IPA
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          APP_DIR=$(find build -type d -name "Runner.app" | head -1)
+          if [ -z "$APP_DIR" ]; then
+            echo "❌ 找不到 Runner.app"
+            ls -la build/ 2>/dev/null || echo "没有 build 目录"
+            exit 1
+          fi
+          echo "✅ .app: $APP_DIR"
+          IPA_DIR="build/ios/ipa"
+          rm -rf "$IPA_DIR"
+          mkdir -p "$IPA_DIR/Payload"
+          cp -r "$APP_DIR" "$IPA_DIR/Payload/"
+          cd "$IPA_DIR"
+          zip -r bbsgo-unsigned.ipa Payload/ -x "*.DS_Store"
+          echo "IPA_PATH=$(pwd)/bbsgo-unsigned.ipa" >> $GITHUB_ENV
+          ls -lh bbsgo-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bbsgo-ios-unsigned
+          path: ${{ env.IPA_PATH }}
+          retention-days: 14

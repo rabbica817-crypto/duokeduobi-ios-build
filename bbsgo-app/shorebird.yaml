@@ -1,0 +1,40 @@
+# This file is used to configure the Shorebird updater used by your app.
+# Learn more at https://docs.shorebird.dev
+# This file does not contain any sensitive information and should be checked into version control.
+
+# Your app_id is the unique identifier assigned to your app.
+# It is used to identify your app when requesting patches from Shorebird's servers.
+# It is not a secret and can be shared publicly.
+app_id: bf7b1de9-62be-4483-8ae4-49e1d3b875a7
+
+# 补丁检查走自建中转，原因与实现见下。
+#
+# 更新器默认直连 https://api.shorebird.dev/api/v1/patches/check，该域名在国内被
+# SNI 阻断（实测：TCP 443 可连，TLS 握手被 RST，curl 返回 000 / 0.33s）。
+# 官方文档 docs.shorebird.dev/system/firewalls-and-mirrors/ 的
+# "Using a reverse proxy" 一节明确支持用 base_url 把补丁检查指向一个
+# 转发到 api.shorebird.dev 的服务器。
+#
+# 中转实现：Cloudflare Pages 上的一个 Function，代码在本仓库 shorebird-proxy/ 目录。
+#   - 只放行 /api/v1/patches/check 与 /api/v1/patches/events，其余路径直接 404
+#   - 请求原样转发给 api.shorebird.dev，响应原样返回（附 x-shorebird-relay 标记头）
+#   - 实测：上游往返 64ms；*.pages.dev 国内可达
+#
+# 补丁包本身仍从 cdn.shorebird.cloud 下载（该域名国内可达，实测 400 / 1.14s），
+# 不经过这个中转。
+#
+# 注意：base_url 在安装时就烧进包里，改它必须重新发一个 release，补丁改不了。
+base_url: https://shorebird-relay.pages.dev
+
+# auto_update controls if Shorebird should automatically update in the background on launch.
+# If auto_update: false, you will need to use package:shorebird_code_push to trigger updates.
+# https://pub.dev/packages/shorebird_code_push
+# Uncomment the following line to disable automatic updates.
+#
+# 【我们选择 false】默认的 true 会在启动时后台偷偷下载补丁，用户看不到任何提示，
+# 下次启动就悄悄换掉了代码。这里关掉，改由 lib/services/patch_updater.dart 控制：
+# 启动 → 查有没有补丁 → 有就弹框问用户 → 用户同意才下载 → 再问要不要重启。
+# 也就是说「下载」这个动作变成用户知情且同意的。
+#
+# ⚠️ 这个开关是打包时烧进 resources 的，改它必须发新包，补丁改不了。
+auto_update: false
