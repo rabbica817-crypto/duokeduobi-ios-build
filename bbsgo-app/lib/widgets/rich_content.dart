@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
@@ -6,6 +5,7 @@ import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart
 import '../api/config.dart';
 import '../theme/app_theme.dart';
 import 'image_viewer.dart';
+import 'topic_image_grid.dart';
 
 final RegExp _htmlTag = RegExp(r'<[a-z][\s\S]*>', caseSensitive: false);
 
@@ -67,11 +67,12 @@ class RichContent extends StatelessWidget {
             onTap: () => showImageViewer(context, [url]),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: CachedNetworkImage(
-                imageUrl: url,
+              child: RetryNetworkImage(
+                url: url,
                 width: double.infinity,
                 fit: BoxFit.fitWidth,
-                placeholder: (context, value) => Container(
+                fallbackHeight: 120,
+                placeholder: (context) => Container(
                   height: 160,
                   color: palette.surface2,
                   alignment: Alignment.center,
@@ -79,16 +80,6 @@ class RichContent extends StatelessWidget {
                     width: 22,
                     height: 22,
                     child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ),
-                errorWidget: (context, value, error) => Container(
-                  height: 120,
-                  color: palette.surface2,
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.broken_image_outlined,
-                    color: palette.text3,
-                    size: 28,
                   ),
                 ),
               ),

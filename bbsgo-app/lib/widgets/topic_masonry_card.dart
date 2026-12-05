@@ -1,9 +1,9 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../models/topic.dart';
 import '../theme/app_theme.dart';
 import '../utils/format.dart';
+import 'topic_image_grid.dart';
 
 /// 瀑布流里的图文混排卡片。
 ///
@@ -144,27 +144,16 @@ class _Cover extends StatelessWidget {
           minHeight: minHeight,
           maxHeight: maxHeight,
         ),
-        child: CachedNetworkImage(
-          imageUrl: url,
+        child: RetryNetworkImage(
+          url: url,
           fit: BoxFit.cover,
           width: double.infinity,
+          fallbackHeight: minHeight,
           // 加载中：用 surface2 占位，高度取中间值，
           // 避免图片一进来整列高度突变（会让滚动位置跳动）。
-          placeholder: (context, _) => Container(
+          placeholder: (context) => Container(
             height: (minHeight + maxHeight) / 2,
             color: palette.surface2,
-          ),
-          // 失败：给一个静态占位，不要留白洞
-          errorWidget: (context, _, _) => Container(
-            height: minHeight,
-            color: palette.surface2,
-            child: Center(
-              child: Icon(
-                Icons.broken_image_outlined,
-                size: 22,
-                color: palette.text3,
-              ),
-            ),
           ),
         ),
       ),

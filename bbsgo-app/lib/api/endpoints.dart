@@ -305,6 +305,120 @@ class ForumApi {
       query: {'recommend': recommend},
     );
   }
+
+  /* ---------------- 关注 / 粉丝（bbs-go 原生 fans 接口） ---------------- */
+
+  /// 某人关注了谁。GET /api/fans/followed?userId=<编码 id>。
+  ///
+  /// bbs-go 返回 `{results: [UserInfo...], cursor, hasMore}`，每页 10 条；
+  /// 这里自动翻页，调用方拿到的就是完整列表。
+  static Future<List<FollowUser>> followed(String userId) =>
+      _followList('/api/fans/followed', userId);
+
+  /// 某人的粉丝。GET /api/fans/fans?userId=<编码 id>。
+  static Future<List<FollowUser>> fans(String userId) =>
+      _followList('/api/fans/fans', userId);
+
+  /// 关注。POST /api/fans/follow，body {userId}。
+  ///
+  /// bbs-go 的 handler 用 `FormValue` 读参数（query + 表单），
+  /// 所以 query 和 JSON body 都带上，兼容两种读法。
+  static Future<void> follow(String userId) async {
+    await _client.postJson(
+      '/api/fans/follow',
+      {'userId': userId},
+      query: {'userId': userId},
+    );
+  }
+
+  /// 取消关注。POST /api/fans/unfollow，body {userId}。
+  static Future<void> unfollow(String userId) async {
+    await _client.postJson(
+      '/api/fans/unfollow',
+      {'userId': userId},
+      query: {'userId': userId},
+    );
+  }
+
+  /// 当前用户是否关注了 [userId]。
+  ///
+  /// bbs-go 有专用的 `GET /api/fans/is_followed?userId=`，直接返回 bool，
+  /// 优先用它；老服务端没有这个接口时，[$currentUserId] 不为空则退回
+  /// 「拉我关注的人，看目标是否在里面」。
+  static Future<bool> isFollowing(
+    String userId, {
+    String currentUserId = '',
+  }) async {
+    try {
+      final data = await _client.get(
+        '/api/fans/is_followed',
+        query: {'userId': userId},
+      );
+      if (data is bool) return data;
+      final map = jMap(data);
+      if (map.containsKey('followed')) return jBool(map['followed']);
+    } catch (_) {
+      // 老服务端没有 is_followed，走下面的 followed 兜底
+    }
+    if (currentUserId.isEmpty) return false;
+    try {
+      final list = await followed(currentUserId);
+      return list.any((u) => u.id == userId || u.idEncode == userId);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<List<FollowUser>> _followList(
+    String path,
+    String userId,
+  ) async {
+    final all = <FollowUser>[];
+    var cursor = '';
+    // 防御异常服务端一直返回 hasMore：最多翻 20 页。
+    for (var page = 0; page < 20; page++) {
+      final data = await _client.get(path, query: {
+        'userId': userId,
+        if (cursor.isNotEmpty) 'cursor': cursor,
+      });
+      all.addAll(_parseFollowUsers(data));
+      final map = jMap(data);
+      final next = jString(map['cursor']);
+      final hasMore = jBool(map['hasMore']);
+      if (!hasMore || next.isEmpty || next == cursor) break;
+      cursor = next;
+    }
+    return all;
+  }
+
+  /// 兼容多种列表结构：
+  ///   - bbs-go：data = {results: [UserInfo...], cursor, hasMore}
+  ///   - 有的封装直接回数组
+  ///   - 也可能回 {data: [...]} / {list: [...]} / {users: [...]}
+  ///   - 极端情况回 userId -> user 的 map
+  static List<FollowUser> _parseFollowUsers(dynamic data) {
+    dynamic raw = data;
+    if (raw is Map) {
+      final map = jMap(raw);
+      if (map['results'] is List) {
+        raw = map['results'];
+      } else if (map['list'] is List) {
+        raw = map['list'];
+      } else if (map['users'] is List) {
+        raw = map['users'];
+      } else if (map['data'] is List) {
+        raw = map['data'];
+      } else {
+        raw = map.values.whereType<Map>().toList();
+      }
+    }
+    if (raw is! List) return const [];
+    final out = <FollowUser>[];
+    for (final item in raw) {
+      if (item is Map) out.add(FollowUser.fromJson(jMap(item)));
+    }
+    return out.where((u) => u.id.isNotEmpty).toList();
+  }
 }
 
 /// 商城 / 活动接口（独立服务，/shop-api/*、/activity-api/*）。
@@ -391,6 +505,25 @@ class ShopApi {
   static Future<ShopBootstrap> bootstrap({bool formal = false}) async {
     final data = await _client.get('/shop-api/bootstrap', formal: formal);
     return ShopBootstrap.fromJson(jMap(data));
+  }
+
+  /* ---------------- 个人签名 ---------------- */
+
+  /// 读取某人的个人签名。GET `/shop-api/user/description?userId=xxx`。
+  static Future<String> getDescription(String userId) async {
+    final data = await _client.get(
+      '/shop-api/user/description',
+      query: {'userId': userId},
+    );
+    if (data is String) return data;
+    return jString(jMap(data)['description']);
+  }
+
+  /// 保存自己的个人签名（需登录）。POST /shop-api/user/description。
+  static Future<void> saveDescription(String description) async {
+    await _client.postJson('/shop-api/user/description', {
+      'description': description,
+    });
   }
 
   static Future<ShopSelf> me({bool formal = false}) async {
@@ -1224,4 +1357,57 @@ class AdminUserRow {
         username: jString(j['username']),
         avatar: jString(j['avatar']),
       );
+}
+
+/// 关注 / 粉丝列表里的用户摘要。
+///
+/// bbs-go 的 UserInfo 直接把 id（已编码）、nickname、avatar 平铺在 data.results
+/// 的每一项里；这里也兼容 `{user: {...}}` 这种包了一层的结构。
+class FollowUser {
+  const FollowUser({
+    required this.id,
+    required this.idEncode,
+    required this.nickname,
+    required this.avatar,
+    this.description = '',
+    this.fansCount = 0,
+    this.followCount = 0,
+    this.followed = false,
+  });
+
+  final String id;
+  final String idEncode;
+  final String nickname;
+  final String avatar;
+  final String description;
+  final int fansCount;
+  final int followCount;
+  final bool followed;
+
+  String get displayName => nickname.isNotEmpty ? nickname : id;
+
+  factory FollowUser.fromJson(Map<String, dynamic> json) {
+    var map = json;
+    // 兼容 {user: {...}} / {data: {...}}。
+    final wrapped = jMap(json['user']);
+    if (wrapped.isNotEmpty) {
+      map = wrapped;
+    } else {
+      final data = jMap(json['data']);
+      if (data.isNotEmpty) map = data;
+    }
+    final id = jString(map['id']);
+    return FollowUser(
+      id: id,
+      idEncode: jString(map['idEncode']).isEmpty
+          ? id
+          : jString(map['idEncode']),
+      nickname: jString(map['nickname']),
+      avatar: jString(map['avatar']),
+      description: jString(map['description']),
+      fansCount: jInt(map['fansCount']),
+      followCount: jInt(map['followCount']),
+      followed: jBool(map['followed']),
+    );
+  }
 }

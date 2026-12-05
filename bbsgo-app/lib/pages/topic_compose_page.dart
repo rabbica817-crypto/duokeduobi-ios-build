@@ -17,7 +17,7 @@ import '../widgets/app_scaffold.dart';
 import '../widgets/state_views.dart';
 import 'login_page.dart';
 
-/// 发帖页：标题 + 分类 + 正文（markdown）+ 标签。
+/// 发帖页：标题 + 分类 + 正文（markdown）+ 图片。
 ///
 /// 提交走 bbs-go 的 POST /api/topic/create，与网页版共用同一套字段，
 /// 帖子会原样出现在论坛列表里。图片在补丁里暂不支持（原生图片选择器加不进补丁）。
@@ -38,7 +38,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
   final _formKey = GlobalKey<FormState>();
   final _title = TextEditingController();
   final _content = TextEditingController();
-  final _tags = TextEditingController();
 
   List<Category> _categories = const [];
   String? _categoryId;
@@ -99,13 +98,11 @@ class _TopicComposePageState extends State<TopicComposePage> {
     if (editing != null) {
       _title.text = editing.title;
       _content.text = editing.content;
-      _tags.text = editing.tags.join(' ');
       _images.addAll(editing.imageList.map((e) => e.url));
     }
-    // 标题 / 正文 / 标签变化后防抖落草稿（分类在选中的地方单独触发）
+    // 标题 / 正文变化后防抖落草稿（分类在选中的地方单独触发）
     _title.addListener(_scheduleDraftSave);
     _content.addListener(_scheduleDraftSave);
-    _tags.addListener(_scheduleDraftSave);
     _loadCategories();
     // 首帧后再查草稿，避免在 build 期间弹窗
     WidgetsBinding.instance.addPostFrameCallback((_) => _maybeRestoreDraft());
@@ -131,7 +128,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
     }
     _title.dispose();
     _content.dispose();
-    _tags.dispose();
     super.dispose();
   }
 
@@ -181,7 +177,7 @@ class _TopicComposePageState extends State<TopicComposePage> {
   void _toast(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
+      ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
@@ -205,20 +201,18 @@ class _TopicComposePageState extends State<TopicComposePage> {
 
   /// 当前内容是否有必要存草稿 / 拦返回。
   ///
-  /// 新帖：标题、正文、标签任意一个非空。
+  /// 新帖：标题、正文任意一个非空。
   /// 编辑：和原帖比有改动（只是打开看一眼退出，不算未完成内容）。
   bool get _hasDraftableContent {
     final title = _title.text.trim();
     final content = _content.text.trim();
-    final tags = _tags.text.trim();
     final editing = widget.editing;
     if (editing == null) {
-      return title.isNotEmpty || content.isNotEmpty || tags.isNotEmpty;
+      return title.isNotEmpty || content.isNotEmpty;
     }
     final originCategory = editing.category?.id ?? widget.preselectedCategoryId;
     return title != editing.title.trim() ||
         content != editing.content.trim() ||
-        tags != editing.tags.join(' ').trim() ||
         _categoryId != originCategory;
   }
 
@@ -228,7 +222,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
     return _TopicDraft(
       title: _title.text,
       content: _content.text,
-      tags: _tags.text,
       categoryId: _categoryId,
       savedAt: DateTime.now(),
       topicId: widget.editing?.id,
@@ -295,7 +288,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
       setState(() {
         _title.text = draft.title;
         _content.text = draft.content;
-        _tags.text = draft.tags;
         final categoryId = draft.categoryId;
         if (categoryId != null && categoryId.isNotEmpty) {
           // 分区列表还没回来时先按草稿填，回来后 _loadCategories 会校验
@@ -542,11 +534,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
 
     setState(() => _submitting = true);
     try {
-      final tags = _tags.text
-          .split(RegExp(r'[,，\s]+'))
-          .map((t) => t.trim())
-          .where((t) => t.isNotEmpty)
-          .toList();
       final editing = widget.editing;
       if (editing != null) {
         await ForumApi.editTopic(
@@ -554,7 +541,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
           title: _title.text.trim(),
           content: _content.text.trim(),
           categoryId: categoryId,
-          tags: tags,
           imageList: _images,
         );
       } else {
@@ -562,7 +548,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
           title: _title.text.trim(),
           content: _content.text.trim(),
           categoryId: categoryId,
-          tags: tags,
           imageList: _images,
         );
       }
@@ -696,15 +681,6 @@ class _TopicComposePageState extends State<TopicComposePage> {
                     ),
                     const SizedBox(height: 12),
                     _buildImageSection(palette),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _tags,
-                      maxLines: 1,
-                      style: TextStyle(fontSize: 14, color: palette.text),
-                      decoration: const InputDecoration(
-                        hintText: '标签（选填，逗号分隔）',
-                      ),
-                    ),
                     const SizedBox(height: 14),
                     Text(
                       '发布后帖子会直接进入论坛列表。内容请遵守社区规范。',
@@ -739,7 +715,6 @@ class _TopicDraft {
   const _TopicDraft({
     required this.title,
     required this.content,
-    required this.tags,
     required this.categoryId,
     required this.savedAt,
     required this.topicId,
@@ -747,7 +722,6 @@ class _TopicDraft {
 
   final String title;
   final String content;
-  final String tags;
   final String? categoryId;
   final DateTime savedAt;
 
@@ -755,13 +729,11 @@ class _TopicDraft {
   final String? topicId;
 
   /// 只选过分区之类的空草稿，不值得提示恢复。
-  bool get isEmpty =>
-      title.trim().isEmpty && content.trim().isEmpty && tags.trim().isEmpty;
+  bool get isEmpty => title.trim().isEmpty && content.trim().isEmpty;
 
   Map<String, Object?> toJson() => {
         'title': title,
         'content': content,
-        'tags': tags,
         'categoryId': categoryId,
         'savedAt': savedAt.millisecondsSinceEpoch,
         'topicId': topicId,
@@ -776,7 +748,6 @@ class _TopicDraft {
       return _TopicDraft(
         title: data['title'] is String ? data['title'] as String : '',
         content: data['content'] is String ? data['content'] as String : '',
-        tags: data['tags'] is String ? data['tags'] as String : '',
         categoryId:
             data['categoryId'] is String ? data['categoryId'] as String : null,
         savedAt: DateTime.fromMillisecondsSinceEpoch(

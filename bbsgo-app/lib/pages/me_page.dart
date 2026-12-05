@@ -27,6 +27,7 @@ import 'activity_hall_page.dart';
 import 'beta_page.dart';
 import 'contract_page.dart';
 import 'friend_page.dart';
+import 'follow_list_page.dart';
 import 'admin_page.dart';
 import 'my_badges_page.dart';
 import 'my_topics_page.dart';
@@ -52,6 +53,13 @@ class MePageState extends State<MePage> {
   String? _syncError;
   String? _lastGainNote;
 
+  /// 关注 / 粉丝数（bbs-go fans 接口拿不到时保持 null，页面回落到本地字段）。
+  int? _followingCount;
+  int? _fansCount;
+
+  /// 刚保存的签名：本地先显示，避免等下一次 /api/user/current 刷新。
+  String? _descriptionOverride;
+
   /// 积分明细默认只展示最近几条，点「展开全部」看完整流水。
   bool _ledgerExpanded = false;
 
@@ -72,7 +80,11 @@ class MePageState extends State<MePage> {
 
   void _onSessionChanged() {
     if (!mounted) return;
-    setState(() {});
+    setState(() {
+      _descriptionOverride = null;
+      _followingCount = null;
+      _fansCount = null;
+    });
     reload();
     // 登录/退出都会走到这里，必须重新问一次「我是不是站长」。
     // 只在 initState 问一次不够：那时 Session 可能还没从本地恢复 token，
@@ -107,6 +119,22 @@ class MePageState extends State<MePage> {
     ShopSelf? shop;
     BetaRank? rank;
     String? error;
+    int? followingCount;
+    int? fansCount;
+
+    Future<void> loadFollow() async {
+      try {
+        final myId = user.idEncode.isNotEmpty ? user.idEncode : user.id;
+        final lists = await Future.wait([
+          ForumApi.followed(myId),
+          ForumApi.fans(myId),
+        ]);
+        followingCount = lists[0].length;
+        fansCount = lists[1].length;
+      } catch (_) {
+        // 关注/粉丝数拿不到就不显示，不影响页面主体
+      }
+    }
 
     Future<void> loadCheckin() async {
       try {
@@ -145,7 +173,13 @@ class MePageState extends State<MePage> {
       }
     }
 
-    await Future.wait([loadCheckin(), loadFormalCheckin(), loadShop(), loadRank()]);
+    await Future.wait([
+      loadCheckin(),
+      loadFormalCheckin(),
+      loadShop(),
+      loadRank(),
+      loadFollow(),
+    ]);
 
     if (!mounted) return;
     setState(() {
@@ -153,6 +187,8 @@ class MePageState extends State<MePage> {
       if (formalCheckin != null) _formalCheckin = formalCheckin;
       if (shop != null) _shop = shop;
       if (rank != null) _rank = rank;
+      if (followingCount != null) _followingCount = followingCount;
+      if (fansCount != null) _fansCount = fansCount;
       _syncError = error;
       _loading = false;
     });
@@ -172,9 +208,19 @@ class MePageState extends State<MePage> {
         return tc.isUnlocked('orange') ? '橙色' : '已锁定';
       case 'bluepink':
         return tc.isUnlocked('bluepink') ? '蓝粉渐变' : '已锁定';
-      default:
+      case '1w8':
+        return '蓝粉渐变';
+      case 'default':
         return '默认';
     }
+    // 未知 id（后端下发的新主题）：从目录里找名字，找不到再叫「默认」。
+    for (final t in tc.catalog) {
+      if (t['id'] == tc.themeId) {
+        final name = t['name'];
+        if (name is String && name.trim().isNotEmpty) return name.trim();
+      }
+    }
+    return '默认';
   }
 
   Future<void> _openThemePicker() async {
@@ -632,6 +678,79 @@ class MePageState extends State<MePage> {
     }
   }
 
+  /// 编辑个人签名：最多 80 字，保存后本地先显示新值。
+  Future<void> _editDescription() async {
+    final user = Session.instance.user;
+    if (user == null) return;
+    final controller = TextEditingController(
+      text: _descriptionOverride ?? user.description,
+    );
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('编辑签名'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 80,
+          maxLines: 3,
+          minLines: 1,
+          decoration: const InputDecoration(
+            hintText: '介绍一下自己（最多 80 字）',
+            border: OutlineInputBorder(),
+            counterText: '',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (saved == null || !mounted) return;
+    final text = saved.length > 80 ? saved.substring(0, 80) : saved;
+    try {
+      await ShopApi.saveDescription(text);
+      if (!mounted) return;
+      setState(() => _descriptionOverride = text);
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(const SnackBar(content: Text('签名已更新')));
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(content: Text(e.message.isEmpty ? '保存失败' : e.message)),
+        );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(const SnackBar(content: Text('保存失败，请稍后重试')));
+    }
+  }
+
+  Future<void> _openFollowList(String type) async {
+    final user = Session.instance.user;
+    if (user == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => FollowListPage(
+          userId: user.idEncode.isNotEmpty ? user.idEncode : user.id,
+          type: type,
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmLogout() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -729,6 +848,8 @@ class MePageState extends State<MePage> {
                   user: user,
                   shop: _shop,
                   rank: _rank,
+                  description: _descriptionOverride,
+                  onEditDescription: _editDescription,
                   onAvatarTap: AppFeatures.enableAvatarChange ? _changeAvatar : null,
                 ),
                 const SizedBox(height: 12),
@@ -753,7 +874,11 @@ class MePageState extends State<MePage> {
                   user: user,
                   checkin: _checkin,
                   points: _shop?.points,
+                  followingCount: _followingCount,
+                  fansCount: _fansCount,
                   onOpenTopics: _openMyTopics,
+                  onOpenFollowed: () => _openFollowList('followed'),
+                  onOpenFans: () => _openFollowList('fans'),
                 ),
                 if (_shop != null && _shop!.ledger.isNotEmpty) ...[
                   const SizedBox(height: 14),
@@ -1009,12 +1134,18 @@ class _ProfileCard extends StatelessWidget {
     required this.user,
     required this.shop,
     this.rank,
+    this.description,
+    this.onEditDescription,
     this.onAvatarTap,
   });
 
   final User user;
   final ShopSelf? shop;
   final BetaRank? rank;
+
+  /// 刚保存的签名（null 时用 user.description）。
+  final String? description;
+  final VoidCallback? onEditDescription;
   final VoidCallback? onAvatarTap;
 
   @override
@@ -1116,15 +1247,38 @@ class _ProfileCard extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      user.description.isEmpty ? '还没有填写个人简介' : user.description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.45,
-                        color: palette.text3,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            (description ?? user.description).isEmpty
+                                ? '还没有填写个人签名'
+                                : (description ?? user.description),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: palette.text3,
+                            ),
+                          ),
+                        ),
+                        if (onEditDescription != null)
+                          TextButton(
+                            onPressed: onEditDescription,
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 24),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: palette.primary,
+                              textStyle: const TextStyle(fontSize: 11.5),
+                            ),
+                            child: const Text('编辑签名'),
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -1346,6 +1500,10 @@ class _StatsRow extends StatelessWidget {
     required this.checkin,
     required this.points,
     required this.onOpenTopics,
+    this.followingCount,
+    this.fansCount,
+    this.onOpenFollowed,
+    this.onOpenFans,
   });
 
   final User user;
@@ -1354,6 +1512,12 @@ class _StatsRow extends StatelessWidget {
 
   /// 点「帖子」数字进我的帖子列表。
   final VoidCallback onOpenTopics;
+
+  /// 关注 / 粉丝数（接口没返回时用 null，粉丝回落到 user.fansCount）。
+  final int? followingCount;
+  final int? fansCount;
+  final VoidCallback? onOpenFollowed;
+  final VoidCallback? onOpenFans;
 
   @override
   Widget build(BuildContext context) {
@@ -1428,7 +1592,19 @@ class _StatsRow extends StatelessWidget {
             showChevron: true,
           ),
           Container(width: 1, height: 24, color: palette.line),
-          item('${user.fansCount}', '粉丝'),
+          item(
+            followingCount == null ? '—' : '$followingCount',
+            '关注',
+            onTap: onOpenFollowed,
+            showChevron: true,
+          ),
+          Container(width: 1, height: 24, color: palette.line),
+          item(
+            fansCount == null ? '${user.fansCount}' : '$fansCount',
+            '粉丝',
+            onTap: onOpenFans,
+            showChevron: true,
+          ),
           Container(width: 1, height: 24, color: palette.line),
           item('${checkin?.streak ?? 0}', '连续签到'),
         ],

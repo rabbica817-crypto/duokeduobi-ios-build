@@ -13,6 +13,7 @@ class ShopProduct {
     required this.kind,
     required this.needGameId,
     required this.monthlyLimit,
+    required this.monthlyLeft,
     required this.unit,
     required this.note,
   });
@@ -30,10 +31,15 @@ class ShopProduct {
   final String kind;
   final bool needGameId;
   final int monthlyLimit;
+
+  /// 本月剩余可兑换次数；-1 表示未知 / 不限。
+  final int monthlyLeft;
   final String unit;
   final String note;
 
   bool get isMakeupCard => kind == 'makeupCard';
+
+  bool get hasMonthlyLimit => monthlyLimit > 0;
 
   bool get soldOut => stock == 0;
 
@@ -56,6 +62,7 @@ class ShopProduct {
       kind: jString(json['kind']),
       needGameId: jBool(json['needGameId']),
       monthlyLimit: jInt(json['monthlyLimit']),
+      monthlyLeft: jInt(json['monthlyLeft'], -1),
       unit: jString(json['unit']),
       note: jString(json['note']),
     );

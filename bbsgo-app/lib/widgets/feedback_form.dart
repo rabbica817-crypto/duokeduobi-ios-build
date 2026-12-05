@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/api_exception.dart';
 import '../api/config.dart';
@@ -73,6 +77,12 @@ class _FeedbackFormState extends State<FeedbackForm> {
   bool _submitting = false;
   String _projectId = 'general';
 
+  /// 测试服专区的反馈类型：forum（论坛 bug）/ game（游戏 bug）。
+  String _kind = 'forum';
+
+  /// 草稿防抖计时器。
+  Timer? _draftTimer;
+
   /// 可选关联的原反馈（回访）
   String _revisitOf = '';
   List<_RevisitOption> _revisits = const [];
@@ -87,6 +97,14 @@ class _FeedbackFormState extends State<FeedbackForm> {
   static const int _maxImageBytes = 10 * 1024 * 1024; // 10 MB
 
   bool get _isEdit => widget.editItem != null;
+
+  /// 编辑态 / 回访态不保存草稿，避免把旧内容带到下一次提交。
+  bool get _draftEnabled =>
+      !_isEdit && widget.initialRevisitOf.isEmpty;
+
+  /// 草稿 key 含模式与项目，互不覆盖。
+  String get _draftKey =>
+      'feedback.draft.${widget.fromTestZone ? 'ts' : 'beta'}.$_projectId';
 
   @override
   void initState() {
@@ -109,10 +127,25 @@ class _FeedbackFormState extends State<FeedbackForm> {
     } else {
       _loadRevisits();
     }
+    if (_draftEnabled) {
+      for (final controller in [
+        _title,
+        _content,
+        _steps,
+        _expect,
+        _device,
+        _contact,
+      ]) {
+        controller.addListener(_scheduleDraftSave);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeRestoreDraft());
+    }
   }
 
   @override
   void dispose() {
+    _draftTimer?.cancel();
+    _draftTimer = null;
     _title.dispose();
     _content.dispose();
     _steps.dispose();
@@ -120,6 +153,108 @@ class _FeedbackFormState extends State<FeedbackForm> {
     _device.dispose();
     _contact.dispose();
     super.dispose();
+  }
+
+  // ─────────────────────────── 草稿 ───────────────────────────
+
+  void _scheduleDraftSave() {
+    if (!_draftEnabled) return;
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 400), () {
+      _draftTimer = null;
+      unawaited(_persistDraft());
+    });
+  }
+
+  Future<void> _persistDraft() async {
+    if (!_draftEnabled) return;
+    final title = _title.text;
+    final content = _content.text;
+    final steps = _steps.text;
+    final expect = _expect.text;
+    final device = _device.text;
+    final contact = _contact.text;
+    final hasContent = title.trim().isNotEmpty ||
+        content.trim().isNotEmpty ||
+        steps.trim().isNotEmpty ||
+        expect.trim().isNotEmpty ||
+        device.trim().isNotEmpty ||
+        contact.trim().isNotEmpty;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!hasContent) {
+        await prefs.remove(_draftKey);
+        return;
+      }
+      await prefs.setString(
+        _draftKey,
+        jsonEncode({
+          'title': title,
+          'content': content,
+          'steps': steps,
+          'expect': expect,
+          'device': device,
+          'contact': contact,
+          'kind': _kind,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _clearDraft() async {
+    _draftTimer?.cancel();
+    _draftTimer = null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_draftKey);
+    } catch (_) {}
+  }
+
+  /// 进入表单时恢复未提交的草稿。
+  Future<void> _maybeRestoreDraft() async {
+    if (!_draftEnabled) return;
+    Map<String, dynamic>? data;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_draftKey);
+      if (raw == null) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) data = Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    if (!mounted) return;
+    if (data == null) {
+      await _clearDraft();
+      return;
+    }
+    final title = data['title'] as String? ?? '';
+    final content = data['content'] as String? ?? '';
+    final steps = data['steps'] as String? ?? '';
+    final expect = data['expect'] as String? ?? '';
+    final device = data['device'] as String? ?? '';
+    final contact = data['contact'] as String? ?? '';
+    final kind = data['kind'] as String? ?? '';
+    final hasContent = title.trim().isNotEmpty ||
+        content.trim().isNotEmpty ||
+        steps.trim().isNotEmpty ||
+        expect.trim().isNotEmpty ||
+        device.trim().isNotEmpty ||
+        contact.trim().isNotEmpty;
+    if (!hasContent) {
+      await _clearDraft();
+      return;
+    }
+    setState(() {
+      _title.text = title;
+      _content.text = content;
+      _steps.text = steps;
+      _expect.text = expect;
+      _device.text = device;
+      _contact.text = contact;
+      if (widget.fromTestZone && (kind == 'forum' || kind == 'game')) {
+        _kind = kind;
+      }
+    });
+    _toast('已恢复上次未提交的草稿');
   }
 
   /// 加载可关联的原反馈：两个专区取数接口不同，这里统一成一种结构。
@@ -149,7 +284,7 @@ class _FeedbackFormState extends State<FeedbackForm> {
   void _toast(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
+      ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
@@ -218,6 +353,7 @@ class _FeedbackFormState extends State<FeedbackForm> {
           contact: _contact.text.trim(),
           images: List.from(_images),
           revisitOf: _revisitOf,
+          kind: _kind,
         );
       } else if (_isEdit) {
         await BetaApi.update(
@@ -244,6 +380,8 @@ class _FeedbackFormState extends State<FeedbackForm> {
           revisitOf: _revisitOf,
         );
       }
+      if (!mounted) return;
+      await _clearDraft();
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } on ApiException catch (e) {
@@ -314,6 +452,44 @@ class _FeedbackFormState extends State<FeedbackForm> {
                         style: TextStyle(fontSize: 12.5, color: palette.text3),
                       ),
                       const SizedBox(height: 12),
+                      Text(
+                        '反馈类型',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.text2,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          ChoiceChip(
+                            label: const Text(
+                              '论坛 bug',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                            selected: _kind == 'forum',
+                            onSelected: (_) {
+                              setState(() => _kind = 'forum');
+                              _scheduleDraftSave();
+                            },
+                          ),
+                          ChoiceChip(
+                            label: const Text(
+                              '游戏 bug',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                            selected: _kind == 'game',
+                            onSelected: (_) {
+                              setState(() => _kind = 'game');
+                              _scheduleDraftSave();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
                     ] else if (widget.projects.isNotEmpty) ...[
                       Text(
                         '所属众测项目',
@@ -335,8 +511,10 @@ class _FeedbackFormState extends State<FeedbackForm> {
                                 style: const TextStyle(fontSize: 12.5),
                               ),
                               selected: _projectId == p.id,
-                              onSelected: (_) =>
-                                  setState(() => _projectId = p.id),
+                              onSelected: (_) {
+                                setState(() => _projectId = p.id);
+                                _scheduleDraftSave();
+                              },
                             ),
                         ],
                       ),

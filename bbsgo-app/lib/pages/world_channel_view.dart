@@ -11,6 +11,7 @@ import '../utils/format.dart';
 import '../widgets/avatar.dart';
 import '../widgets/state_views.dart';
 import 'login_page.dart';
+import 'user_profile_page.dart';
 
 /// 世界频道：全服公共聊天。
 ///
@@ -25,6 +26,7 @@ class WorldChannelView extends StatefulWidget {
 
 class _WorldChannelViewState extends State<WorldChannelView> {
   final _input = TextEditingController();
+  final _inputFocus = FocusNode();
   final _scroll = ScrollController();
 
   List<WorldMessage> _messages = const [];
@@ -70,6 +72,7 @@ class _WorldChannelViewState extends State<WorldChannelView> {
     _polling = false;
     Session.instance.removeListener(_onSessionChanged);
     _input.dispose();
+    _inputFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -160,6 +163,36 @@ class _WorldChannelViewState extends State<WorldChannelView> {
     }
   }
 
+  /// 点某条消息的「回复」/长按气泡：输入框预填 `@昵称 ` 并聚焦。
+  /// 只是普通文本，不做服务端 @ 通知；发送仍走 [_send]。
+  void _startReply(WorldMessage m) {
+    if (!_loggedIn) return;
+    final prefix = '@${m.displayName} ';
+    final current = _input.text;
+    // 已经带着 @某人 前缀时先去掉，避免连续点出「@A @B」。
+    final match = RegExp(r'^@\S+\s+').matchAsPrefix(current);
+    final rest = match == null ? current : current.substring(match.end);
+    final text = '$prefix$rest';
+    _input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    _inputFocus.requestFocus();
+  }
+
+  void _openProfile(WorldMessage m) {
+    if (!_loggedIn || m.mine || m.userId.isEmpty) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => UserProfilePage(
+          userId: m.userId,
+          nickname: m.nickname,
+          avatar: m.avatar,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -216,7 +249,14 @@ class _WorldChannelViewState extends State<WorldChannelView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (!mine) ...[
-                UserAvatar(url: m.avatar, name: m.displayName, size: 32),
+                GestureDetector(
+                  onTap: () => _openProfile(m),
+                  child: UserAvatar(
+                    url: m.avatar,
+                    name: m.displayName,
+                    size: 32,
+                  ),
+                ),
                 const SizedBox(width: 8),
               ],
               Flexible(
@@ -226,35 +266,65 @@ class _WorldChannelViewState extends State<WorldChannelView> {
                   children: [
                     if (!mine)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 3, left: 2),
+                        padding: const EdgeInsets.only(bottom: 1, left: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                '${m.displayName} · ${timeAgo(m.createTime)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: palette.text3,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            TextButton(
+                              onPressed: () => _startReply(m),
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 24),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                ),
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                foregroundColor: palette.primary,
+                                textStyle: const TextStyle(fontSize: 11),
+                              ),
+                              child: const Text('回复'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    GestureDetector(
+                      onLongPress: mine ? null : () => _startReply(m),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 9,
+                        ),
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.68,
+                        ),
+                        decoration: BoxDecoration(
+                          color: mine ? palette.primary : palette.surface2,
+                          borderRadius: BorderRadius.only(
+                            topLeft: const Radius.circular(14),
+                            topRight: const Radius.circular(14),
+                            bottomLeft: Radius.circular(mine ? 14 : 4),
+                            bottomRight: Radius.circular(mine ? 4 : 14),
+                          ),
+                        ),
                         child: Text(
-                          '${m.displayName} · ${timeAgo(m.createTime)}',
-                          style: TextStyle(fontSize: 11, color: palette.text3),
-                        ),
-                      ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 9,
-                      ),
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.of(context).size.width * 0.68,
-                      ),
-                      decoration: BoxDecoration(
-                        color: mine ? palette.primary : palette.surface2,
-                        borderRadius: BorderRadius.only(
-                          topLeft: const Radius.circular(14),
-                          topRight: const Radius.circular(14),
-                          bottomLeft: Radius.circular(mine ? 14 : 4),
-                          bottomRight: Radius.circular(mine ? 4 : 14),
-                        ),
-                      ),
-                      child: Text(
-                        m.text,
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          height: 1.45,
-                          color: mine ? Colors.white : palette.text,
+                          m.text,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            height: 1.45,
+                            color: mine ? Colors.white : palette.text,
+                          ),
                         ),
                       ),
                     ),
@@ -280,6 +350,7 @@ class _WorldChannelViewState extends State<WorldChannelView> {
           Expanded(
             child: TextField(
               controller: _input,
+              focusNode: _inputFocus,
               style: TextStyle(fontSize: 14.5, color: palette.text),
               maxLength: 500,
               minLines: 1,

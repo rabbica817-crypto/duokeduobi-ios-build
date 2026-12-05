@@ -68,6 +68,9 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
   /// 评论图片上限，和网页端一致。
   static const int _maxCommentImages = 9;
 
+  /// 单条评论最多 500 字（输入框限制 + 提交前兜底截断）。
+  static const int _maxCommentLength = 500;
+
   /// 单张上限 10MB，和 bbs-go 的 UploadMaxBytes 对齐。
   static const int _maxImageBytes = 10 * 1024 * 1024;
 
@@ -205,9 +208,24 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
   }
 
   Future<void> _submitComment() async {
-    final text = _commentController.text.trim();
+    var text = _commentController.text.trim();
     if (text.isEmpty && _commentImages.isEmpty) return;
     if (_sending) return;
+
+    // 粘贴超长文本时兜底截断：输入框的 maxLength 一般会拦住，
+    // 但非正常输入法 / 旧版本补丁可能绕过，这里再兜一层。
+    if (text.length > _maxCommentLength) {
+      text = text.substring(0, _maxCommentLength);
+      _commentController.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(content: Text('评论最多 500 字，已截断')),
+        );
+    }
 
     setState(() => _sending = true);
     final quoteId = _quoteId;
@@ -310,19 +328,28 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
     _commentFocus.requestFocus();
   }
 
-  Future<void> _startReply(Comment c) async {
+  /// 进入回复状态。
+  ///
+  /// [c] 是用户实际点的那条评论（楼中楼里就是那条子评论），quoteId 用它。
+  /// [fallbackNickname] 是所在楼的一级评论作者昵称：子评论的 user 为空时
+  /// 用它兜底，避免显示成当前登录用户。
+  ///
+  /// 不再往输入框预填 `@昵称 `：那样容易造成「@ 指向自己」和内容重复，
+  /// 现在只在输入框上方显示「回复 @昵称」提示条，提交时只带 quoteId。
+  Future<void> _startReply(Comment c, [String fallbackNickname = '']) async {
     // 游客点「回复」同样直接跳登录，登录后继续进入回复状态
     if (!await _ensureLoggedIn() || !mounted) return;
-    final nickname = c.user?.nickname ?? '匿名';
+    final meNickname = Session.instance.user?.nickname.trim() ?? '';
+    var nickname = c.user?.nickname.trim() ?? '';
+    if (nickname.isEmpty) {
+      nickname = fallbackNickname.trim();
+      // 兜底昵称也不能是当前登录用户（可能是自己发的楼，子评论作者缺失）。
+      if (nickname.isEmpty || nickname == meNickname) nickname = '楼主';
+    }
     setState(() {
       _quoteId = c.id;
       _quoteNickname = nickname;
     });
-    // 把 "昵称" 放进输入框，让用户知道在回复谁，focus 让键盘弹出
-    _commentController.value = TextEditingValue(
-      text: '@$nickname ',
-      selection: TextSelection.collapsed(offset: '@$nickname '.length),
-    );
     _commentFocus.requestFocus();
   }
 
@@ -331,15 +358,6 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
       _quoteId = null;
       _quoteNickname = null;
     });
-    final txt = _commentController.text;
-    // 如果是以 "@昵称 " 开头的，清掉那一段
-    final m = RegExp(r'^@\S+\s+').matchAsPrefix(txt);
-    if (m != null) {
-      _commentController.value = TextEditingValue(
-        text: txt.substring(m.end),
-        selection: TextSelection.collapsed(offset: 0),
-      );
-    }
   }
 
   Future<void> _deleteComment(Comment c, int index) async {
@@ -941,13 +959,15 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
                   // 游客只读：点击输入框直接去登录，不再让用户先输入再失败
                   readOnly: !Session.instance.isLoggedIn,
                   onTap: _onCommentInputTap,
-                  maxLines: null,
+                  maxLength: _maxCommentLength,
+                  maxLines: 6,
                   minLines: 1,
                   decoration: InputDecoration(
                     hintText: Session.instance.isLoggedIn ? '说点什么...' : '登录后参与评论',
                     hintStyle: TextStyle(color: palette.text3),
                     border: InputBorder.none,
                     isDense: true,
+                    counterText: '',
                   ),
                   onSubmitted: (_) => _submitComment(),
                 ),
@@ -1022,7 +1042,8 @@ class _CommentTile extends StatelessWidget {
   final bool isChild;
 
   /// 楼中楼里点「回复」：回复的是这条二级评论的作者，而不是整楼楼主。
-  final void Function(Comment)? onReplyChild;
+  /// 第二个参数是所在楼一级评论作者昵称，用于子评论 user 为空时兜底。
+  final void Function(Comment, String)? onReplyChild;
 
   /// 子评论的删除权限判断函数（父 State 传进来，用于渲染 replies）。
   final bool Function(Comment)? canDeleteReplies;
@@ -1035,6 +1056,20 @@ class _CommentTile extends StatelessWidget {
     final palette = AppPalette.of(context);
     final u = comment.user;
     final avatarSize = isChild ? 28.0 : 34.0;
+
+    // 「回复 @xxx」引用行：保留后端给的 quoteNickname，但防御脏数据——
+    // 如果 quoteNickname 恰好是当前登录用户、而这条评论又不是自己发的，
+    // 说明后端引用错了，直接不显示，避免看起来像「@ 自己」。
+    final me = Session.instance.user;
+    final quoteName = comment.quoteNickname;
+    final authorId = comment.user?.id ?? '';
+    final authorIdEncode = comment.user?.idEncode ?? '';
+    final isMine = me != null &&
+        (authorId == me.id ||
+            (authorIdEncode.isNotEmpty && authorIdEncode == me.idEncode));
+    final showQuote = quoteName != null &&
+        quoteName.isNotEmpty &&
+        !(me != null && quoteName == me.nickname && !isMine);
 
     return Padding(
       padding: EdgeInsets.symmetric(vertical: isChild ? 6 : 10),
@@ -1069,11 +1104,11 @@ class _CommentTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 // 楼中楼回复：展示 "回复 @xxx" 引用（如果 quoteNickname 有值）
-                if (comment.isReply && comment.quoteNickname != null)
+                if (comment.isReply && showQuote)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 2),
                     child: Text(
-                      '回复 @${comment.quoteNickname}',
+                      '回复 @$quoteName',
                       style: TextStyle(
                         fontSize: 11,
                         color: palette.text3,
@@ -1102,11 +1137,12 @@ class _CommentTile extends StatelessWidget {
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(6),
-                            child: CachedNetworkImage(
-                              imageUrl: fullUrl,
+                            child: RetryNetworkImage(
+                              url: fullUrl,
                               width: 100,
                               height: 100,
                               fit: BoxFit.cover,
+                              fallbackHeight: 100,
                             ),
                           ),
                         );
@@ -1120,6 +1156,7 @@ class _CommentTile extends StatelessWidget {
                   _RepliesBlock(
                     key: ValueKey<int>(comment.id),
                     replies: comment.replies,
+                    authorName: comment.user?.nickname ?? '',
                     canDeleteReplies: canDeleteReplies,
                     onDeleteReply: onDeleteReply,
                     onReply: onReply,
@@ -1140,6 +1177,7 @@ class _RepliesBlock extends StatefulWidget {
   const _RepliesBlock({
     super.key,
     required this.replies,
+    this.authorName = '',
     this.canDeleteReplies,
     this.onDeleteReply,
     this.onReply,
@@ -1147,10 +1185,13 @@ class _RepliesBlock extends StatefulWidget {
   });
 
   final List<Comment> replies;
+
+  /// 这一楼一级评论作者的昵称（子评论 user 为空时用于「回复 @xxx」兜底）。
+  final String authorName;
   final bool Function(Comment)? canDeleteReplies;
   final void Function(Comment)? onDeleteReply;
   final VoidCallback? onReply;
-  final void Function(Comment)? onReplyChild;
+  final void Function(Comment, String)? onReplyChild;
 
   @override
   State<_RepliesBlock> createState() => _RepliesBlockState();
@@ -1217,7 +1258,7 @@ class _RepliesBlockState extends State<_RepliesBlock> {
       isChild: true,
       onReply: widget.onReplyChild == null
           ? null
-          : () => widget.onReplyChild!(child),
+          : () => widget.onReplyChild!(child, widget.authorName),
       canDeleteReplies: widget.canDeleteReplies,
       onDeleteReply: widget.onDeleteReply,
     );

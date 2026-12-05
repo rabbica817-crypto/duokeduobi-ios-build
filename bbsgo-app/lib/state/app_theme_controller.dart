@@ -47,6 +47,7 @@ class AppThemeController extends ChangeNotifier {
       case 'orange':
         return AppTheme.orangeLight();
       case 'bluepink':
+      case '1w8':
         return AppTheme.bluePinkLight();
       default:
         return AppTheme.light();
@@ -60,6 +61,7 @@ class AppThemeController extends ChangeNotifier {
       case 'orange':
         return AppTheme.orangeDark();
       case 'bluepink':
+      case '1w8':
         return AppTheme.bluePinkDark();
       default:
         return AppTheme.dark();
@@ -94,19 +96,36 @@ class AppThemeController extends ChangeNotifier {
         ..add('default')
         ..addAll(raw.whereType<String>());
 
-      // 如果当前选的主题已经没了（比如后端下架），回退 default
-      if (!_unlocked.contains(_themeId)) _themeId = 'default';
+      // 当前选的主题如果既不在目录里、也不在已解锁集合里（比如后端下架），
+      // 才回退 default。服务端偶发返回空列表 / 不含该主题时不能静默改掉用户选择。
+      final id = normalizeThemeId(_themeId);
+      final inCatalog = _catalog.any(
+        (theme) => (theme['id'] as String? ?? '') == id,
+      );
+      final legacyUnlocked = id == 'bluepink' &&
+          (_unlocked.contains('1w8') || _localUnlocked.contains('1w8'));
+      final known = inCatalog ||
+          _unlocked.contains(id) ||
+          _localUnlocked.contains(id) ||
+          legacyUnlocked ||
+          id == 'default';
+      if (!known) _themeId = 'default';
     } catch (_) {}
     notifyListeners();
   }
 
+  /// 1w8 是旧版对 18888 积分蓝粉主题的叫法，统一按 bluepink 处理。
+  static String normalizeThemeId(String themeId) =>
+      themeId == '1w8' ? 'bluepink' : themeId;
+
   /// 切换主题。前提：该主题已解锁（免费的也算 / 或本地兜底解锁的）
   Future<bool> switchTo(String themeId) async {
-    if (!isUnlocked(themeId)) return false;
-    _themeId = themeId;
+    final id = normalizeThemeId(themeId);
+    if (!isUnlocked(id)) return false;
+    _themeId = id;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefsKey, themeId);
+      await prefs.setString(_prefsKey, id);
     } catch (_) {}
     notifyListeners();
     return true;
@@ -116,6 +135,7 @@ class AppThemeController extends ChangeNotifier {
   /// 优先走后端（catalog 里有的主题），后端返回"主题不存在"时 → 前端本地兜底解锁
   /// （SharedPreferences 存已解锁，同时扣 Session.user.points 本地显示）。
   Future<({bool ok, String? errMsg})> unlock(String themeId, {int price = 0}) async {
+    themeId = normalizeThemeId(themeId);
     // 免费主题直接解锁
     if (price <= 0) {
       _unlocked.add(themeId);
@@ -159,6 +179,13 @@ class AppThemeController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  bool isUnlocked(String themeId) =>
-      _unlocked.contains(themeId) || _localUnlocked.contains(themeId);
+  bool isUnlocked(String themeId) {
+    final id = normalizeThemeId(themeId);
+    if (_unlocked.contains(id) || _localUnlocked.contains(id)) return true;
+    // 旧版本直接把 1w8 写进解锁集合，统一按 bluepink 认。
+    if (id == 'bluepink') {
+      return _unlocked.contains('1w8') || _localUnlocked.contains('1w8');
+    }
+    return false;
+  }
 }

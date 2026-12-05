@@ -76,6 +76,7 @@ class TestServerApi {
   }
 
   /// 提交一条众测反馈；[revisitOf] 非空时关联原反馈并触发回访结算。
+  /// [kind] 为反馈类型：forum（论坛 bug）/ game（游戏 bug），空表示未选择。
   static Future<TsFeedback> submitFeedback({
     required String projectId,
     required String title,
@@ -85,6 +86,7 @@ class TestServerApi {
     String contact = '',
     List<String> images = const [],
     String revisitOf = '',
+    String kind = '',
   }) async {
     final data = await _client.postJson('/testserver-api/feedback/save', {
       'projectId': projectId,
@@ -95,6 +97,7 @@ class TestServerApi {
       'contact': contact,
       'images': images,
       'revisitOf': revisitOf,
+      'kind': kind,
     });
     return TsFeedback.fromJson(jMap(jMap(data)['feedback']));
   }

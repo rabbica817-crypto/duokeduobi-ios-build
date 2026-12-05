@@ -168,7 +168,7 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
   void _toast(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
+      ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 

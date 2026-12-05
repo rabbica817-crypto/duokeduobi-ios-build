@@ -30,6 +30,9 @@ class ShopPageState extends State<ShopPage> {
   /// 只在测试包里出现这个切换。
   bool _formal = false;
 
+  /// 请求序号：切换测试 / 正式服后，旧环境的响应不能再覆盖新数据。
+  int _reloadSeq = 0;
+
   @override
   void initState() {
     super.initState();
@@ -50,33 +53,38 @@ class ShopPageState extends State<ShopPage> {
   }
 
   Future<void> reload() async {
+    final formal = _formal;
+    final seq = ++_reloadSeq;
     if (_boot == null && mounted) {
       setState(() => _loading = true);
     }
     try {
-      final boot = await ShopApi.bootstrap(formal: _formal);
+      final boot = await ShopApi.bootstrap(formal: formal);
+      if (!mounted || seq != _reloadSeq || formal != _formal) return;
       ShopSelf? me;
       if (boot.me != null) {
         try {
-          me = await ShopApi.me(formal: _formal);
+          me = await ShopApi.me(formal: formal);
         } catch (_) {
           me = null;
         }
+        if (!mounted || seq != _reloadSeq || formal != _formal) return;
       }
-      if (!mounted) return;
       setState(() {
         _boot = boot;
         _me = me;
         _error = null;
       });
     } on ApiException catch (error) {
-      if (!mounted) return;
+      if (!mounted || seq != _reloadSeq || formal != _formal) return;
       if (_boot == null) setState(() => _error = error.message);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || seq != _reloadSeq || formal != _formal) return;
       if (_boot == null) setState(() => _error = '商城加载失败，请稍后重试');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && seq == _reloadSeq && formal == _formal) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -625,6 +633,11 @@ class _ProductCard extends StatelessWidget {
         : (product.monthlyLimit > 0
               ? '每月限购 ${product.monthlyLimit} ${product.unit.isEmpty ? '个' : product.unit}'
               : '');
+    final monthlyLeftNote = product.hasMonthlyLimit && product.monthlyLeft >= 0
+        ? (product.monthlyLeft == 0
+              ? '本月已兑完'
+              : '本月还可兑换 ${product.monthlyLeft} 次')
+        : '';
 
     return Material(
       color: palette.surface,
@@ -683,8 +696,6 @@ class _ProductCard extends StatelessWidget {
                       const SizedBox(height: 3),
                       Text(
                         product.desc,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
                           height: 1.45,
@@ -725,7 +736,9 @@ class _ProductCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    if (limitNote.isNotEmpty || product.needGameId) ...[
+                    if (limitNote.isNotEmpty ||
+                        monthlyLeftNote.isNotEmpty ||
+                        product.needGameId) ...[
                       const SizedBox(height: 7),
                       Wrap(
                         spacing: 6,
@@ -733,6 +746,13 @@ class _ProductCard extends StatelessWidget {
                         children: [
                           if (limitNote.isNotEmpty)
                             _Flag(text: limitNote, color: palette.text2),
+                          if (monthlyLeftNote.isNotEmpty)
+                            _Flag(
+                              text: monthlyLeftNote,
+                              color: product.monthlyLeft == 0
+                                  ? palette.text3
+                                  : palette.primary,
+                            ),
                           if (product.needGameId)
                             _Flag(text: '需游戏 ID', color: palette.primary),
                         ],
@@ -1042,6 +1062,32 @@ class _RedeemSheetState extends State<_RedeemSheet> {
                     ),
                   ],
                 ),
+                if (product.desc.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    product.desc,
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.55,
+                      color: palette.text2,
+                    ),
+                  ),
+                ],
+                if (product.hasMonthlyLimit && product.monthlyLeft >= 0) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    product.monthlyLeft == 0
+                        ? '本月已兑完'
+                        : '本月还可兑换 ${product.monthlyLeft} 次',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: product.monthlyLeft == 0
+                          ? palette.text3
+                          : palette.primary,
+                    ),
+                  ),
+                ],
                 if (_needGameId) ...[
                   const SizedBox(height: 16),
                   Text(

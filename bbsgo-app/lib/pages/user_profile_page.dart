@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../api/api_exception.dart';
+import '../api/endpoints.dart';
 import '../api/friend_api.dart';
 import '../models/friend.dart';
+import '../models/user.dart';
+import '../state/session.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/avatar.dart';
+import 'login_page.dart';
 
 /// 用户主页（看别人）。
 ///
@@ -48,10 +52,24 @@ class _UserProfilePageState extends State<UserProfilePage> {
   bool _busy = false;
   String? _error;
 
+  /// 个人签名（GET /shop-api/user/description）。
+  String _description = '';
+
+  /// 是否关注了 TA / 是否在看自己的主页。
+  bool _following = false;
+  bool _isSelf = false;
+  bool _followBusy = false;
+
+  /// 关注数 / 粉丝数。接口拿不到时保持 null，不显示。
+  int? _followCount;
+  int? _fansCount;
+
   @override
   void initState() {
     super.initState();
     _load();
+    _loadDescription();
+    _loadFollowState();
   }
 
   /// 拉一次 bootstrap，从里面找这个人。
@@ -103,6 +121,105 @@ class _UserProfilePageState extends State<UserProfilePage> {
         _error = e is ApiException ? e.message : '加载失败';
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _loadDescription() async {
+    try {
+      final text = await ShopApi.getDescription(widget.userId);
+      if (!mounted) return;
+      setState(() => _description = text);
+    } catch (_) {
+      // 签名拿不到就不显示，不影响主页其它内容
+    }
+  }
+
+  bool _sameAsMe(User? me) {
+    if (me == null) return false;
+    if (me.id == widget.userId) return true;
+    if (me.idEncode.isNotEmpty && me.idEncode == widget.userId) return true;
+    return false;
+  }
+
+  /// 关注状态 + 关注/粉丝数。
+  ///
+  /// bbs-go 的 `/api/fans/followed` 返回的是「TA 关注的人」，
+  /// 判断我是否关注 TA 要用 `/api/fans/is_followed`；
+  /// 拿不到时 `ForumApi.isFollowing` 会用「我关注的人」列表兜底。
+  Future<void> _loadFollowState() async {
+    final me = Session.instance.user;
+    final isSelf = _sameAsMe(me);
+    if (isSelf && mounted) setState(() => _isSelf = true);
+
+    try {
+      final lists = await Future.wait([
+        ForumApi.followed(widget.userId),
+        ForumApi.fans(widget.userId),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _followCount = lists[0].length;
+        _fansCount = lists[1].length;
+      });
+    } catch (_) {
+      // 计数拿不到就只显示关注按钮
+    }
+
+    if (me != null && !isSelf) {
+      try {
+        final following = await ForumApi.isFollowing(
+          widget.userId,
+          currentUserId: me.idEncode.isNotEmpty ? me.idEncode : me.id,
+        );
+        if (!mounted) return;
+        setState(() {
+          _following = following;
+          _isSelf = false;
+        });
+      } catch (_) {}
+    }
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _toggleFollow() async {
+    if (_followBusy) return;
+    // 关注接口在未登录时后端回「请先登录」，前端先把游客送去登录页。
+    if (!Session.instance.isLoggedIn) {
+      final ok = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => const LoginPage()),
+      );
+      if (ok != true || !mounted) return;
+      await _loadFollowState();
+      return;
+    }
+    setState(() => _followBusy = true);
+    try {
+      if (_following) {
+        await ForumApi.unfollow(widget.userId);
+      } else {
+        await ForumApi.follow(widget.userId);
+      }
+      if (!mounted) return;
+      setState(() {
+        _following = !_following;
+        final count = _fansCount;
+        if (count != null) {
+          _fansCount = _following ? count + 1 : (count > 0 ? count - 1 : 0);
+        }
+      });
+      _toast(_following ? '已关注' : '已取消关注');
+    } on ApiException catch (e) {
+      _toast(e.message.isEmpty ? '操作失败' : e.message);
+    } catch (_) {
+      _toast('操作失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _followBusy = false);
     }
   }
 
@@ -194,6 +311,41 @@ class _UserProfilePageState extends State<UserProfilePage> {
                                 'ID ${widget.userId}',
                                 style: TextStyle(fontSize: 12, color: palette.text3),
                               ),
+                              if (_description.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  _description,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    height: 1.5,
+                                    color: palette.text2,
+                                  ),
+                                ),
+                              ],
+                              if (_followCount != null || _fansCount != null) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    Text(
+                                      '关注 ${_followCount ?? '—'}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: palette.text3,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    Text(
+                                      '粉丝 ${_fansCount ?? '—'}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: palette.text3,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -229,38 +381,76 @@ class _UserProfilePageState extends State<UserProfilePage> {
                       const SizedBox(height: 16),
                     ],
 
-                    // 状态按钮
-                    if (_isFriend)
-                      _StatusBox(
-                        icon: Icons.check_rounded,
-                        text: '已是好友',
-                        palette: palette,
-                      )
-                    else if (_isPending)
-                      _StatusBox(
-                        icon: Icons.info_outline_rounded,
-                        text: '申请已发出，等对方处理',
-                        palette: palette,
-                      )
-                    else
+                    // 关注按钮（未登录点它会先去登录页）
+                    if (!_isSelf) ...[
                       SizedBox(
                         width: double.infinity,
-                        height: 48,
-                        child: FilledButton.icon(
-                          onPressed: _busy ? null : _addFriend,
-                          icon: const Icon(Icons.person_outline_rounded, size: 19),
-                          label: Text(_busy ? '发送中…' : '加好友'),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: palette.primary,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(13),
+                        height: 46,
+                        child: _following
+                            ? OutlinedButton(
+                                onPressed: _followBusy ? null : _toggleFollow,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: palette.primary,
+                                  side: BorderSide(
+                                    color: palette.primary.withValues(
+                                      alpha: 0.45,
+                                    ),
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(13),
+                                  ),
+                                ),
+                                child: const Text('已关注'),
+                              )
+                            : FilledButton(
+                                onPressed: _followBusy ? null : _toggleFollow,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: palette.primary,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(13),
+                                  ),
+                                ),
+                                child: Text(_followBusy ? '处理中…' : '关注'),
+                              ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+
+                    // 状态按钮
+                    if (!_isSelf) ...[
+                      if (_isFriend)
+                        _StatusBox(
+                          icon: Icons.check_rounded,
+                          text: '已是好友',
+                          palette: palette,
+                        )
+                      else if (_isPending)
+                        _StatusBox(
+                          icon: Icons.info_outline_rounded,
+                          text: '申请已发出，等对方处理',
+                          palette: palette,
+                        )
+                      else
+                        SizedBox(
+                          width: double.infinity,
+                          height: 48,
+                          child: FilledButton.icon(
+                            onPressed: _busy ? null : _addFriend,
+                            icon: const Icon(Icons.person_outline_rounded, size: 19),
+                            label: Text(_busy ? '发送中…' : '加好友'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: palette.primary,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(13),
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                    ],
 
-                    if (_isFriend) ...[
+                    if (!_isSelf && _isFriend) ...[
                       const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,

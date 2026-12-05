@@ -119,12 +119,13 @@ class _Tile extends StatelessWidget {
       onTap: onTap,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(12),
-        child: CachedNetworkImage(
-          imageUrl: url,
+        child: RetryNetworkImage(
+          url: url,
           width: double.infinity,
           height: square ? double.infinity : null,
           fit: square ? BoxFit.cover : BoxFit.fitWidth,
-          placeholder: (context, value) => Container(
+          fallbackHeight: square ? 0 : 120,
+          placeholder: (context) => Container(
             height: square ? null : 160,
             color: palette.surface2,
             alignment: Alignment.center,
@@ -134,14 +135,78 @@ class _Tile extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
           ),
-          errorWidget: (context, value, error) => Container(
-            height: square ? null : 120,
-            color: palette.surface2,
-            alignment: Alignment.center,
-            child: Icon(
-              Icons.broken_image_outlined,
-              color: palette.text3,
-              size: 28,
+        ),
+      ),
+    );
+  }
+}
+
+/// 带失败兜底和点按重试的网络图片。
+///
+/// 加载失败时显示灰底 +「图片加载失败 点按重试」；点一下会先清掉这张图的
+/// 缓存再重建，不引入任何新图标（补丁不能改图标字体子集）。
+class RetryNetworkImage extends StatefulWidget {
+  const RetryNetworkImage({
+    super.key,
+    required this.url,
+    this.width,
+    this.height,
+    this.fit = BoxFit.cover,
+    this.placeholder,
+    this.fallbackHeight = 120,
+  });
+
+  final String url;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final Widget Function(BuildContext context)? placeholder;
+
+  /// 失败占位的最小高度（宽高都是无限时用）。
+  final double fallbackHeight;
+
+  @override
+  State<RetryNetworkImage> createState() => _RetryNetworkImageState();
+}
+
+class _RetryNetworkImageState extends State<RetryNetworkImage> {
+  int _attempt = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final width = widget.width;
+    final height = widget.height;
+    return CachedNetworkImage(
+      key: ValueKey<int>(_attempt),
+      imageUrl: widget.url,
+      width: width,
+      height: height,
+      fit: widget.fit,
+      placeholder: widget.placeholder == null
+          ? null
+          : (context, _) => widget.placeholder!(context),
+      errorWidget: (context, _, _) => GestureDetector(
+        onTap: () async {
+          await CachedNetworkImage.evictFromCache(widget.url);
+          if (mounted) setState(() => _attempt++);
+        },
+        child: Container(
+          width: width != null && width.isFinite && width > 0 ? width : null,
+          height: height != null && height.isFinite && height > 0
+              ? height
+              : null,
+          constraints: widget.fallbackHeight > 0
+              ? BoxConstraints(minHeight: widget.fallbackHeight)
+              : null,
+          color: palette.surface2,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(4),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              '图片加载失败 点按重试',
+              style: TextStyle(fontSize: 11, height: 1.3, color: palette.text3),
             ),
           ),
         ),

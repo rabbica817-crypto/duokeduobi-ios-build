@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api/api_exception.dart';
 import '../api/friend_api.dart';
@@ -139,7 +140,8 @@ class _FriendChatPageState extends State<FriendChatPage> {
   }
 
   void _scrollToBottom() {
-    if (!_scroll.hasClients) return;
+    // 首次进入时列表还没挂载，hasClients 为 false；必须等一帧再判断，
+    // 否则会停在第一条消息（反馈：私信默认从第一条开始）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
       _scroll.jumpTo(_scroll.position.maxScrollExtent);
@@ -279,6 +281,21 @@ class _FriendChatPageState extends State<FriendChatPage> {
     );
   }
 
+  /// 桌面端回车发送；Shift+Enter 换行，输入法组字中不发送。
+  KeyEventResult _handleEnter(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey != LogicalKeyboardKey.enter) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isShiftPressed) return KeyEventResult.ignored;
+    final composing = _input.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    _send();
+    return KeyEventResult.handled;
+  }
+
   Widget _buildInput(AppPalette palette) {
     return Container(
       padding: EdgeInsets.fromLTRB(12, 8, 12, bottomSafeInset(context) + 8),
@@ -289,28 +306,32 @@ class _FriendChatPageState extends State<FriendChatPage> {
       child: Row(
         children: [
           Expanded(
-            child: TextField(
-              controller: _input,
-              maxLines: 4,
-              minLines: 1,
-              maxLength: 2000,
-              style: TextStyle(fontSize: 14.5, color: palette.text),
-              decoration: InputDecoration(
-                hintText: '发消息…',
-                counterText: '',
-                isDense: true,
-                filled: true,
-                fillColor: palette.surface2,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 11,
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: _handleEnter,
+              child: TextField(
+                controller: _input,
+                maxLines: 4,
+                minLines: 1,
+                maxLength: 2000,
+                style: TextStyle(fontSize: 14.5, color: palette.text),
+                decoration: InputDecoration(
+                  hintText: '发消息…',
+                  counterText: '',
+                  isDense: true,
+                  filled: true,
+                  fillColor: palette.surface2,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide.none,
+                  ),
                 ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  borderSide: BorderSide.none,
-                ),
+                onSubmitted: (_) => _send(),
               ),
-              onSubmitted: (_) => _send(),
             ),
           ),
           const SizedBox(width: 8),

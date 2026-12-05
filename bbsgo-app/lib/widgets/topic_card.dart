@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../api/config.dart';
@@ -9,6 +8,7 @@ import 'user_badge.dart';
 import '../utils/format.dart';
 import 'avatar.dart';
 import 'image_viewer.dart';
+import 'topic_image_grid.dart';
 
 /// 彩蛋：指定用户在特定日期的帖子显示金色描边 + 呼吸动画。
 const _birthdayUserId = 'JKiEZVYABg6';
@@ -211,21 +211,12 @@ class _TopicCardState extends State<TopicCard>
                               ),
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
-                                child: CachedNetworkImage(
-                                  imageUrl: ApiConfig.media(images[i].display),
+                                child: RetryNetworkImage(
+                                  url: ApiConfig.media(images[i].display),
                                   fit: BoxFit.cover,
-                                  placeholder: (context, url) =>
+                                  fallbackHeight: 78,
+                                  placeholder: (context) =>
                                       Container(color: palette.surface2),
-                                  errorWidget: (context, url, error) =>
-                                      Container(
-                                        color: palette.surface2,
-                                        alignment: Alignment.center,
-                                        child: Icon(
-                                          Icons.broken_image_outlined,
-                                          size: 20,
-                                          color: palette.text3,
-                                        ),
-                                      ),
                                 ),
                               ),
                             ),
