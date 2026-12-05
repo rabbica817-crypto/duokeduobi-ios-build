@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
@@ -8,8 +9,10 @@ import '../services/notice_watcher.dart';
 import '../services/oppo_push_service.dart';
 import '../services/patch_updater.dart';
 import '../services/reward_claimer.dart';
+import '../services/win_patch_service.dart';
 import '../state/session.dart';
 import '../theme/app_theme.dart';
+import '../utils/form_factor.dart';
 import '../widgets/app_scaffold.dart';
 import 'categories_page.dart';
 import 'friend_page.dart';
@@ -101,6 +104,11 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
   /// 整包有更新时用户走完安装流程，补丁（旧版本的小修小补）查了也没意义，
   /// 但这里不刻意跳过 —— 弹框都是「有才弹」，没有更新时这段是纯静默。
   Future<void> _checkUpdatesOnLaunch({bool force = false}) async {
+    // Windows 没有 APK / Shorebird，走单文件启动器的补丁机制。
+    if (Platform.isWindows) {
+      await WinPatchService.instance.checkOnLaunch(context);
+      return;
+    }
     await ApkUpdater.instance.checkOnLaunch(context, force: force);
     if (!mounted) return;
     await PatchUpdater.instance.checkOnLaunch(context, force: force);
@@ -150,18 +158,53 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
 
+    final pages = IndexedStack(
+      index: _index,
+      children: [
+        HomePage(onOpenCategories: _openCategories),
+        // 第二个标签：世界频道（世界 + 私信 + 好友 + 申请）。
+        // 分区入口在主页里，点开是独立的分区页。
+        const FriendPage(withWorld: true, embedded: true),
+        ShopPage(key: _shopKey),
+        MePage(key: _meKey, onOpenShop: () => _select(2)),
+      ],
+    );
+
+    // 宽屏（Windows / 平板）：左侧固定导航 + 内容区居中收窄，
+    // 和桌面版保持一致。手机继续用悬浮玻璃底栏。
+    final wide = useDesktopLayout(context);
+    if (wide) {
+      return AppScaffold(
+        fullWidth: true,
+        body: SafeArea(
+          child: Row(
+            children: [
+              _DesktopSideNav(
+                index: _index,
+                unread: _unread,
+                palette: palette,
+                onSelect: _select,
+              ),
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1200),
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: double.infinity,
+                      child: pages,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return AppScaffold(
-      body: IndexedStack(
-        index: _index,
-        children: [
-          HomePage(onOpenCategories: _openCategories),
-          // 底部第二个标签：世界频道（世界 + 私信 + 好友 + 申请）。
-          // 分区入口在主页里，点开是独立的分区页。
-          const FriendPage(withWorld: true, embedded: true),
-          ShopPage(key: _shopKey),
-          MePage(key: _meKey, onOpenShop: () => _select(2)),
-        ],
-      ),
+      body: pages,
       // 底部导航做成悬浮的液态玻璃胶囊。
       //
       // 规范里玻璃只给「悬浮的导航与控制层」，这正是它的用武之地：
@@ -175,6 +218,172 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
         unread: _unread,
         palette: palette,
         onSelect: _select,
+      ),
+    );
+  }
+}
+
+/// Windows 左侧固定导航。
+///
+/// 桌面端不适合手机底部胶囊：屏幕宽，鼠标从底边移到导航很累，
+/// 所以改成常见的「左侧栏 + 右侧内容」布局。
+class _DesktopSideNav extends StatelessWidget {
+  const _DesktopSideNav({
+    required this.index,
+    required this.unread,
+    required this.palette,
+    required this.onSelect,
+  });
+
+  final int index;
+  final int unread;
+  final AppPalette palette;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 220,
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(right: BorderSide(color: palette.line)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 26, 20, 20),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.local_fire_department_rounded,
+                  color: palette.primary,
+                  size: 26,
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  '薪火计划',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: palette.text,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _DesktopNavItem(
+            icon: Icons.home_outlined,
+            label: '首页',
+            selected: index == 0,
+            palette: palette,
+            onTap: () => onSelect(0),
+          ),
+          _DesktopNavItem(
+            icon: Icons.forum_outlined,
+            label: '世界频道',
+            selected: index == 1,
+            palette: palette,
+            onTap: () => onSelect(1),
+          ),
+          _DesktopNavItem(
+            icon: Icons.storefront_outlined,
+            label: '商城',
+            selected: index == 2,
+            palette: palette,
+            onTap: () => onSelect(2),
+          ),
+          _DesktopNavItem(
+            icon: Icons.person_outline_rounded,
+            label: '我的',
+            selected: index == 3,
+            palette: palette,
+            badge: unread,
+            onTap: () => onSelect(3),
+          ),
+          const Spacer(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+            child: Text(
+              'Windows 桌面版',
+              style: TextStyle(fontSize: 12, color: palette.text3),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DesktopNavItem extends StatelessWidget {
+  const _DesktopNavItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.palette,
+    required this.onTap,
+    this.badge = 0,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final AppPalette palette;
+  final VoidCallback onTap;
+  final int badge;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      child: Material(
+        color: selected ? palette.primarySoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 20,
+                  color: selected ? palette.primary : palette.text2,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight:
+                          selected ? FontWeight.w600 : FontWeight.w500,
+                      color: selected ? palette.primary : palette.text,
+                    ),
+                  ),
+                ),
+                if (badge > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: palette.primary,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      badge > 99 ? '99+' : '$badge',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../api/api_exception.dart';
@@ -15,6 +17,7 @@ import '../services/image_picker.dart';
 import '../services/notice_watcher.dart';
 import '../services/notification_service.dart';
 import '../services/patch_updater.dart';
+import '../services/win_patch_service.dart';
 import '../state/app_theme_controller.dart';
 import '../state/session.dart';
 import '../theme/app_theme.dart';
@@ -325,6 +328,12 @@ class MePageState extends State<MePage> {
   /// 手动检查更新。整包（3.0.0+ 的自更新）优先，其次 Shorebird 补丁：
   /// 有新整包时补丁是给旧版本打的，先让人升级；没有整包才走补丁流程。
   Future<void> _manualCheckUpdate() async {
+    // Windows 没有 APK / Shorebird，走单文件启动器的补丁机制。
+    if (Platform.isWindows) {
+      await WinPatchService.instance.checkManually(context);
+      return;
+    }
+
     final apkResult = await ApkUpdater.instance.manualCheck(context);
     if (!mounted) return;
     switch (apkResult) {
@@ -882,14 +891,20 @@ class MePageState extends State<MePage> {
               Center(
                 // 补丁号直接从运行时的更新器读，不再手写。
                 // 页脚出现 · 热更 L2 就说明补丁确实在跑（而不是「以为在跑」）。
-                child: ValueListenableBuilder<int>(
-                  valueListenable: PatchUpdater.instance.currentPatch,
-                  builder: (_, patchNumber, _) => Text(
-                    '薪火计划论坛 · 原生客户端 $kAppVersionLabel'
-                    '${patchNumber > 0 ? ' · 热更 L$patchNumber' : ''}',
-                    style: TextStyle(fontSize: 11.5, color: palette.text3),
-                  ),
-                ),
+                child: Platform.isWindows
+                    ? Text(
+                        '薪火计划论坛 · 原生客户端 $kAppVersionLabel'
+                        '${WinPatchService.instance.currentLevel > 0 ? ' · 热更 L${WinPatchService.instance.currentLevel}' : ''}',
+                        style: TextStyle(fontSize: 11.5, color: palette.text3),
+                      )
+                    : ValueListenableBuilder<int>(
+                        valueListenable: PatchUpdater.instance.currentPatch,
+                        builder: (_, patchNumber, _) => Text(
+                          '薪火计划论坛 · 原生客户端 $kAppVersionLabel'
+                          '${patchNumber > 0 ? ' · 热更 L$patchNumber' : ''}',
+                          style: TextStyle(fontSize: 11.5, color: palette.text3),
+                        ),
+                      ),
               ),
             ],
           ),
@@ -1570,7 +1585,10 @@ class _MenuCard extends StatelessWidget {
           _MenuRow(
             icon: Icons.refresh_rounded,
             label: '检查更新',
-            trailing: kAppVersionLabel,
+            trailing: Platform.isWindows &&
+                    WinPatchService.instance.currentLevel > 0
+                ? '$kAppVersionLabel · L${WinPatchService.instance.currentLevel}'
+                : kAppVersionLabel,
             onTap: onCheckUpdate,
           ),
           if (user != null) ...[

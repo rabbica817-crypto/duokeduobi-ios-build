@@ -110,8 +110,20 @@ Future<void> main() async {
     ),
   );
 
-  // 竖屏锁定，横屏不参与布局（见 README 已知限制）。
-  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  // 手机锁定竖屏；平板（iPad / 安卓平板）允许横竖屏，布局复用桌面版。
+  final view = WidgetsBinding.instance.platformDispatcher.views.first;
+  final dpr = view.devicePixelRatio;
+  final logical = dpr > 0 ? view.physicalSize / dpr : Size.zero;
+  final tablet = logical.shortestSide >= 600;
+  await SystemChrome.setPreferredOrientations(
+    tablet
+        ? const [
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ]
+        : const [DeviceOrientation.portraitUp],
+  );
 
   // 先起界面，登录态在后台恢复（网络慢时不至于卡在启动页）。
   // 恢复登录后立刻校验测试服白名单：没权限才弹窗，未登录不弹。

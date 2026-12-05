@@ -41,6 +41,7 @@ class _AdminPageState extends State<AdminPage> with SingleTickerProviderStateMix
     final palette = AppPalette.of(context);
 
     return AppScaffold(
+      fullWidth: true,
       appBar: AppBar(
         leading: IconButton(
           onPressed: () => Navigator.of(context).maybePop(),

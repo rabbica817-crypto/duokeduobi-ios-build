@@ -559,6 +559,7 @@ class _ContractSignPageState extends State<ContractSignPage> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return AppScaffold(
+      fullWidth: true,
       appBar: AppBar(
         title: const Text('签署保密协议'),
         leading: IconButton(

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../core/android_version.dart';
 import '../theme/app_theme.dart';
+import '../utils/form_factor.dart';
 
 /// 统一处理 edge-to-edge 下状态栏 / 导航栏图标的明暗。
 ///
@@ -19,6 +20,7 @@ class AppScaffold extends StatelessWidget {
     this.backgroundColor,
     this.resizeToAvoidBottomInset,
     this.floatingActionButton,
+    this.fullWidth = false,
   });
 
   final Widget body;
@@ -27,6 +29,12 @@ class AppScaffold extends StatelessWidget {
   final Color? backgroundColor;
   final bool? resizeToAvoidBottomInset;
   final Widget? floatingActionButton;
+
+  /// 桌面端是否占满整宽。
+  ///
+  /// 默认在 Windows 上把内容收窄到 1000px 居中，避免正文横跨整屏；
+  /// 管理后台、合同签名等需要大画布的页面传 true。
+  final bool fullWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -44,10 +52,27 @@ class AppScaffold extends StatelessWidget {
       systemNavigationBarContrastEnforced: false,
     );
 
+    // 宽屏（Windows / 平板）把内容收窄居中：正文/表单不再横跨整屏。
+    // 手机保持原样，避免影响已有的全宽布局。
+    final wide = useDesktopLayout(context);
+    Widget content = body;
+    if (!fullWidth && wide) {
+      content = Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1000),
+          child: SizedBox(
+            width: double.infinity,
+            height: double.infinity,
+            child: body,
+          ),
+        ),
+      );
+    }
+
     Widget scaffold = Scaffold(
       backgroundColor: backgroundColor ?? palette.bg,
       appBar: appBar,
-      body: body,
+      body: content,
       bottomNavigationBar: bottomNavigationBar,
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       floatingActionButton: floatingActionButton,

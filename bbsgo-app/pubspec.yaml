@@ -1,7 +1,7 @@
 ﻿name: bbsgo_app
 description: "薪火计划论坛 · 原生 Android 客户端"
 publish_to: 'none'
-version: 3.6.0+3600
+version: 8.8.8+88800
 
 environment:
   sdk: ^3.13.5

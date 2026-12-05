@@ -254,7 +254,7 @@ class _BannerImage extends StatelessWidget {
       alignment: Alignment.center,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Text(
-        banner.title.isEmpty ? '多克多比' : banner.title,
+        banner.title.isEmpty ? '薪火计划' : banner.title,
         maxLines: 2,
         textAlign: TextAlign.center,
         overflow: TextOverflow.ellipsis,
