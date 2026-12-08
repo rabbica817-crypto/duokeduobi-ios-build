@@ -23,18 +23,42 @@ class DownloadCenterPage extends StatefulWidget {
   State<DownloadCenterPage> createState() => _DownloadCenterPageState();
 }
 
-class _DownloadCenterPageState extends State<DownloadCenterPage> {
+class _DownloadCenterPageState extends State<DownloadCenterPage> with WidgetsBindingObserver {
   DownloadBootstrap? _data;
   bool _loading = true;
   String? _error;
   String? _downloadingId;
   String _lastUrl = '';
   final Set<String> _expanded = <String>{};
+  ScaffoldMessengerState? _messenger;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     reload();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _messenger?.hideCurrentSnackBar();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 跳浏览器下载时 App 会失焦，SnackBar 的 6 秒计时可能被挂起；
+    // 回到前台主动收掉，避免黑条一直挂着。
+    if (state == AppLifecycleState.resumed) {
+      _messenger?.hideCurrentSnackBar();
+    }
   }
 
   Future<void> reload() async {
@@ -66,12 +90,14 @@ class _DownloadCenterPageState extends State<DownloadCenterPage> {
 
   void _toast(String message, {String? actionLabel, VoidCallback? onAction}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
+    final messenger = _messenger ?? ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text(message),
-          duration: const Duration(seconds: 6),
+          duration: const Duration(seconds: 3),
           action: actionLabel == null || onAction == null
               ? null
               : SnackBarAction(label: actionLabel, onPressed: onAction),
