@@ -1,25 +1,38 @@
 import 'package:flutter/material.dart';
 
-import '../api/endpoints.dart';
 import '../api/contract_api.dart';
+import '../api/endpoints.dart';
 import '../models/category.dart';
-import '../models/topic.dart';
+import '../state/session.dart';
 import '../theme/app_theme.dart';
-import '../utils/format.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/avatar.dart';
 import '../widgets/feed_view.dart';
 import '../widgets/headline_feed.dart';
 import '../widgets/home_banner.dart';
-import 'category_topics_page.dart';
+import 'activity_hall_page.dart';
+import 'beta_page.dart';
 import 'contract_page.dart';
 import 'download_center_page.dart';
+import 'login_page.dart';
 import 'topic_compose_page.dart';
-import 'topic_detail_page.dart';
+import 'user_profile_page.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.onOpenCategories});
+  const HomePage({
+    super.key,
+    required this.onOpenCategories,
+    this.onOpenMessages,
+    this.messageUnread = 0,
+  });
 
   final VoidCallback onOpenCategories;
+
+  /// 顶部消息入口：切到世界频道（私信 + 好友申请都在那里）。
+  final VoidCallback? onOpenMessages;
+
+  /// 未读消息数，>0 时消息入口显示红点。
+  final int messageUnread;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -30,12 +43,8 @@ class _HomePageState extends State<HomePage> {
   String _selected = '';
   int _feedVersion = 0;
 
-  /// 0 = 头条（默认），1 = 最新。进首页先看头条，时间流是第二个页签。
+  /// 0 = 头条（默认），1 = 最新，2 = 公告（有公告分区时才出现）。
   int _tab = 0;
-
-  /// 公告专区：只在首页展示公告分区的最新几条。
-  Category? _announcementCategory;
-  List<Topic> _announcements = const [];
 
   @override
   void initState() {
@@ -52,7 +61,9 @@ class _HomePageState extends State<HomePage> {
     if (ContractPage.promptShown) return;
     try {
       final data = await ContractApi.bootstrap();
-      if (!mounted || !data.enabled || !data.isMember || data.pending.isEmpty) return;
+      if (!mounted || !data.enabled || !data.isMember || data.pending.isEmpty) {
+        return;
+      }
       ContractPage.promptShown = true;
       final template = data.pending.first;
       final go = await showDialog<bool>(
@@ -90,47 +101,17 @@ class _HomePageState extends State<HomePage> {
       final list = await ForumApi.categories();
       if (!mounted) return;
       setState(() => _categories = list);
-      final announcement = list.where((c) => c.isAnnouncement).toList();
-      if (announcement.isNotEmpty) {
-        await _loadAnnouncements(announcement.first);
-      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _categories = const []);
     }
   }
 
-  Future<void> _loadAnnouncements(Category category) async {
-    try {
-      final page = await ForumApi.topics(categoryId: category.id);
-      if (!mounted) return;
-      setState(() {
-        _announcementCategory = category;
-        _announcements = page.items.take(3).toList();
-      });
-    } catch (_) {
-      // 公告区块是锦上添花，加载失败不打扰首页
+  Category? get _announcementCategory {
+    for (final category in _categories) {
+      if (category.isAnnouncement) return category;
     }
-  }
-
-  Future<void> _openAnnouncements() async {
-    final category = _announcementCategory;
-    if (category == null) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (context) =>
-            CategoryTopicsPage(category: category, showCompose: false),
-      ),
-    );
-    if (mounted) await _loadAnnouncements(category);
-  }
-
-  void _openAnnouncementTopic(Topic topic) {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (context) => TopicDetailPage(topicId: topic.id),
-      ),
-    );
+    return null;
   }
 
   Future<void> _openCompose() async {
@@ -142,19 +123,11 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Category? _findAnnouncementCategory() {
-    for (final category in _categories) {
-      if (category.isAnnouncement) return category;
-    }
-    return null;
-  }
-
-  /// 刷新信息流和公告区块（管理员刚发的公告要能立刻出现）。
+  /// 刷新信息流（管理员刚发的公告要能立刻出现）。
   Future<void> _refreshAll() async {
     if (!mounted) return;
     setState(() => _feedVersion++);
-    final category = _announcementCategory ?? _findAnnouncementCategory();
-    if (category != null) await _loadAnnouncements(category);
+    await _loadCategories();
   }
 
   Future<void> _openDownloadCenter() async {
@@ -163,34 +136,242 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<void> _openActivity() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (context) => const ActivityHallPage()),
+    );
+  }
+
+  Future<void> _openBeta() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (context) => const BetaPage()),
+    );
+  }
+
+  void _openProfile() {
+    final user = Session.instance.user;
+    if (user == null) {
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (context) => const LoginPage()),
+      );
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => UserProfilePage(
+          userId: user.id,
+          nickname: user.displayName,
+          avatar: user.avatar,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(AppPalette palette) {
+    final user = Session.instance.user;
+    final name = user?.displayName ?? '';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 6, 4),
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: _openProfile,
+            child: Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: palette.line),
+              ),
+              child: UserAvatar(
+                url: user?.avatar ?? '',
+                name: name.isEmpty ? '薪' : name,
+                size: 34,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '薪火计划论坛',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: palette.text,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  '和大家聊聊今天的新鲜事',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: palette.text3),
+                ),
+              ],
+            ),
+          ),
+          if (widget.onOpenMessages != null)
+            IconButton(
+              onPressed: widget.onOpenMessages,
+              tooltip: '消息',
+              icon: Badge(
+                isLabelVisible: widget.messageUnread > 0,
+                label: Text(
+                  widget.messageUnread > 99 ? '99+' : '${widget.messageUnread}',
+                ),
+                child: Icon(
+                  // 基线字体里没有 mail / chat 图标，用通知铃代替消息入口
+                  Icons.notifications_none_rounded,
+                  size: 22,
+                  color: palette.text2,
+                ),
+              ),
+            ),
+          IconButton(
+            onPressed: _refreshAll,
+            icon: const Icon(Icons.refresh_rounded, size: 21),
+            color: palette.text2,
+            tooltip: '刷新',
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 头条 / 最新 / 公告：文字页签 + 下划线，右边 ≡ 进全部分区。
+  Widget _buildChannelTabs(AppPalette palette) {
+    final labels = <String>[
+      '头条',
+      '最新',
+      if (_announcementCategory != null) '公告',
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
+      child: Row(
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            _channelTab(i, labels[i], palette),
+          const Spacer(),
+          IconButton(
+            onPressed: widget.onOpenCategories,
+            tooltip: '全部分区',
+            icon: Icon(Icons.menu, size: 21, color: palette.text2),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _channelTab(int index, String label, AppPalette palette) {
+    final active = _tab == index;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: () => setState(() => _tab = index),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedDefaultTextStyle(
+              duration: const Duration(milliseconds: 150),
+              style: TextStyle(
+                fontSize: active ? 17 : 15,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? palette.primary : palette.text2,
+                height: 1.25,
+              ),
+              child: Text(label),
+            ),
+            const SizedBox(height: 5),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              height: 3,
+              width: active ? 20 : 0,
+              decoration: BoxDecoration(
+                color: palette.primary,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 跟着信息流一起滚的顶部内容。
   ///
-  /// 头条页不显示分区 chips：榜单是全站热度的结果，和分区筛选没关系。
+  /// 头部只留四块：横幅、圆形入口、分区胶囊、留白。
+  /// 原来横在中间的「下载中心」大横幅收进了圆形入口，避免首页第一屏
+  /// 全被推广卡片占满，信息流能更早露出来。
   Widget _buildHeader(AppPalette palette, {required bool withChips}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _HomeTabs(
-          index: _tab,
-          palette: palette,
-          onChanged: (index) => setState(() => _tab = index),
-        ),
-        _AnnouncementBlock(
-          topics: _announcements,
-          onOpenAll: _openAnnouncements,
-          onOpenTopic: _openAnnouncementTopic,
-        ),
+        const SizedBox(height: 4),
         const HomeBannerCarousel(),
-        _DownloadBanner(onTap: _openDownloadCenter),
+        const SizedBox(height: 10),
+        _QuickEntryGrid(
+          headlineActive: _tab == 0,
+          onOpenHeadline: () => setState(() => _tab = 0),
+          onOpenDownload: _openDownloadCenter,
+          onOpenActivity: _openActivity,
+          onOpenBeta: _openBeta,
+          onOpenCategories: widget.onOpenCategories,
+        ),
+        const SizedBox(height: 12),
         if (withChips)
           _CategoryChips(
             categories: _categories,
             selected: _selected,
-            onSelected: (value) => setState(() => _selected = value),
+            onSelected: (value) => setState(() {
+              _selected = value;
+              _tab = 1;
+            }),
             onOpenAll: widget.onOpenCategories,
           ),
         const SizedBox(height: 4),
       ],
+    );
+  }
+
+  Widget _buildFeed(AppPalette palette) {
+    final header = _buildHeader(palette, withChips: _tab != 2);
+
+    if (_tab == 2) {
+      final announcement = _announcementCategory;
+      if (announcement != null) {
+        return TopicFeed(
+          key: ValueKey<String>('announce-$_feedVersion'),
+          categoryId: announcement.id,
+          header: header,
+          showRangeBar: false,
+          showReplyHint: true,
+          emptyTitle: '暂无公告',
+          emptyDescription: '管理员发布公告后会出现在这里',
+        );
+      }
+    }
+
+    if (_tab == 0) {
+      return HeadlineFeedView(
+        key: ValueKey<String>('headline-$_feedVersion'),
+        header: header,
+        topPadding: 2,
+      );
+    }
+
+    return TopicFeed(
+      key: ValueKey<String>('feed-$_selected-$_feedVersion'),
+      categoryId: _selected.isEmpty ? null : _selected,
+      // 新版首页走单列大卡片：同样的宽度能装下更多正文和更大的图，
+      // 间距也比原来的瀑布流更松。
+      header: header,
+      showRangeBar: false,
+      showReplyHint: true,
     );
   }
 
@@ -210,76 +391,9 @@ class _HomePageState extends State<HomePage> {
         bottom: false,
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 6, 8),
-              child: Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: palette.primary,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.forum_rounded,
-                      color: Colors.white,
-                      size: 21,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '薪火计划论坛',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            color: palette.text,
-                          ),
-                        ),
-                        Text(
-                          '和大家一起聊聊',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: palette.text3,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: _refreshAll,
-                    icon: const Icon(Icons.refresh_rounded, size: 21),
-                    color: palette.text2,
-                    tooltip: '刷新',
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: _tab == 0
-                  ? HeadlineFeedView(
-                      key: ValueKey<String>('headline-$_feedVersion'),
-                      header: _buildHeader(palette, withChips: false),
-                    )
-                  : TopicFeed(
-                      key: ValueKey<String>('feed-$_selected-$_feedVersion'),
-                      categoryId: _selected.isEmpty ? null : _selected,
-                      // 首页用双列瀑布流：图文混排、高度随内容错落。
-                      // 分区页仍然用单列，那里是「按分类浏览」，列表更合适。
-                      masonry: true,
-                      // 公告、活动横幅、分区标签跟着信息流一起滚，
-                      // 避免整个上半屏被固定内容占满、只剩一条缝能滑。
-                      header: _buildHeader(palette, withChips: true),
-                    ),
-            ),
+            _buildTopBar(palette),
+            _buildChannelTabs(palette),
+            Expanded(child: _buildFeed(palette)),
           ],
         ),
       ),
@@ -287,126 +401,78 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-/// 首页「下载中心」醒目横幅。
+/// 圆形入口宫格：头条榜 / 下载中心 / 活动 / 众测 / 分区。
 ///
-/// 放在标题栏下方、分区 chips 上方，用品牌渐变 + 大图标做成通栏卡片，
-/// 和下载中心页顶部主视觉同一套配色。图标只用 3.0.0 基线已有的两个，
-/// 否则补丁会因为 MaterialIcons 字体子集变化被 Shorebird 拒绝。
-class _DownloadBanner extends StatelessWidget {
-  const _DownloadBanner({required this.onTap});
+/// 只用基线字体里已有的图标；每个入口都对应一个真实页面，
+/// 不做只有样子的假入口。
+class _QuickEntryGrid extends StatelessWidget {
+  const _QuickEntryGrid({
+    required this.headlineActive,
+    required this.onOpenHeadline,
+    required this.onOpenDownload,
+    required this.onOpenActivity,
+    required this.onOpenBeta,
+    required this.onOpenCategories,
+  });
 
-  final VoidCallback onTap;
+  final bool headlineActive;
+  final VoidCallback onOpenHeadline;
+  final VoidCallback onOpenDownload;
+  final VoidCallback onOpenActivity;
+  final VoidCallback onOpenBeta;
+  final VoidCallback onOpenCategories;
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: Ink(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            gradient: LinearGradient(
-              begin: Alignment.centerLeft,
-              end: Alignment.centerRight,
-              colors: [palette.primary, AppColors.primaryDark],
-            ),
-          ),
-          child: InkWell(
-            onTap: onTap,
-            child: Stack(
-              children: [
-                // 右上角淡色装饰圆，让卡片不那么平
-                Positioned(
-                  right: -18,
-                  top: -26,
-                  child: Container(
-                    width: 96,
-                    height: 96,
-                    decoration: const BoxDecoration(
-                      color: Color(0x18FFFFFF),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: _QuickEntry(
+                  icon: Icons.local_fire_department_rounded,
+                  label: '头条榜',
+                  colors: const [Color(0xFFFF8A4C), Color(0xFFFF3D71)],
+                  active: headlineActive,
+                  onTap: onOpenHeadline,
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 15,
-                    vertical: 13,
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 46,
-                        height: 46,
-                        decoration: BoxDecoration(
-                          color: const Color(0x33FFFFFF),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: const Icon(
-                          Icons.inventory_2_outlined,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: const [
-                            Text(
-                              '下载中心',
-                              style: TextStyle(
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                            SizedBox(height: 3),
-                            Text(
-                              '最新客户端 · 内测版本 一键获取',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: Color(0xE6FFFFFF),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0x33FFFFFF),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: const Text(
-                          'NEW',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                      const Icon(
-                        Icons.chevron_right_rounded,
-                        color: Colors.white,
-                        size: 21,
-                      ),
-                    ],
-                  ),
+              ),
+              Expanded(
+                child: _QuickEntry(
+                  icon: Icons.inventory_2_outlined,
+                  label: '下载中心',
+                  colors: const [Color(0xFF5B9CFF), Color(0xFF3D6EFF)],
+                  onTap: onOpenDownload,
                 ),
-              ],
-            ),
+              ),
+              Expanded(
+                child: _QuickEntry(
+                  icon: Icons.calendar_today_rounded,
+                  label: '活动',
+                  colors: const [Color(0xFFFFB15C), Color(0xFFFF7A45)],
+                  onTap: onOpenActivity,
+                ),
+              ),
+              Expanded(
+                child: _QuickEntry(
+                  icon: Icons.sports_esports_outlined,
+                  label: '众测',
+                  colors: const [Color(0xFF3ED6AC), Color(0xFF12A886)],
+                  onTap: onOpenBeta,
+                ),
+              ),
+              Expanded(
+                child: _QuickEntry(
+                  icon: Icons.category_outlined,
+                  label: '分区',
+                  colors: const [Color(0xFF8C8CF7), Color(0xFF6868E8)],
+                  onTap: onOpenCategories,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -414,67 +480,66 @@ class _DownloadBanner extends StatelessWidget {
   }
 }
 
-/// 头条 / 最新 的一级切换。
-///
-/// 进首页默认停在头条：头条是服务端按点赞 / 浏览热度自动算出来的榜单，
-/// 时间流退到第二个页签，但入口仍然一眼可见。
-class _HomeTabs extends StatelessWidget {
-  const _HomeTabs({
-    required this.index,
-    required this.palette,
-    required this.onChanged,
+class _QuickEntry extends StatelessWidget {
+  const _QuickEntry({
+    required this.icon,
+    required this.label,
+    required this.colors,
+    required this.onTap,
+    this.active = false,
   });
 
-  final int index;
-  final AppPalette palette;
-  final ValueChanged<int> onChanged;
+  final IconData icon;
+  final String label;
+  final List<Color> colors;
+  final VoidCallback onTap;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      child: Row(
-        children: [
-          _button(0, '头条', Icons.local_fire_department_rounded),
-          const SizedBox(width: 8),
-          _button(1, '最新', Icons.forum_rounded),
-        ],
-      ),
-    );
-  }
-
-  Widget _button(int i, String label, IconData icon) {
-    final active = index == i;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => onChanged(i),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
-          decoration: BoxDecoration(
-            color: active ? palette.primary : palette.surface,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: active ? Colors.transparent : palette.line,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 15, color: active ? Colors.white : palette.text2),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                  color: active ? Colors.white : palette.text2,
+    final palette = AppPalette.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: colors,
                 ),
               ),
-            ],
-          ),
+              child: Icon(icon, color: Colors.white, size: 23),
+            ),
+            const SizedBox(height: 7),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: palette.text2,
+              ),
+            ),
+            const SizedBox(height: 5),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              height: 2.5,
+              width: active ? 16 : 0,
+              decoration: BoxDecoration(
+                color: palette.primary,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -499,7 +564,7 @@ class _CategoryChips extends StatelessWidget {
     final palette = AppPalette.of(context);
 
     return SizedBox(
-      height: 42,
+      height: 44,
       child: ListView(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
@@ -526,7 +591,7 @@ class _CategoryChips extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 13,
-                    vertical: 7,
+                    vertical: 8,
                   ),
                   child: Row(
                     children: [
@@ -574,7 +639,7 @@ class _Chip extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
@@ -591,130 +656,6 @@ class _Chip extends StatelessWidget {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 首页公告专区：只拉公告分区的最新 3 条，点「更多」进完整列表。
-///
-/// 公告分区只有管理员能发帖（发帖页置灰 + 服务端代理硬拦），
-/// 所以这个区块天然就是「管理员公告专区」。
-class _AnnouncementBlock extends StatelessWidget {
-  const _AnnouncementBlock({
-    required this.topics,
-    required this.onOpenAll,
-    required this.onOpenTopic,
-  });
-
-  final List<Topic> topics;
-  final VoidCallback onOpenAll;
-  final ValueChanged<Topic> onOpenTopic;
-
-  @override
-  Widget build(BuildContext context) {
-    if (topics.isEmpty) return const SizedBox.shrink();
-    final palette = AppPalette.of(context);
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
-      child: Container(
-        decoration: BoxDecoration(
-          color: palette.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: palette.line, width: 0.5),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          children: [
-            InkWell(
-              onTap: onOpenAll,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 11, 8, 9),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.info_outline_rounded,
-                      size: 16,
-                      color: palette.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '公告',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: palette.text,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      '更多',
-                      style: TextStyle(fontSize: 12, color: palette.text3),
-                    ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: palette.text3,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            Divider(height: 0.5, color: palette.line),
-            for (var i = 0; i < topics.length; i++) ...[
-              InkWell(
-                onTap: () => onOpenTopic(topics[i]),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 4,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: palette.primary,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          topics[i].title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: palette.text,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        timeAgo(topics[i].createTime),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: palette.text3,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (i < topics.length - 1)
-                Divider(
-                  height: 0.5,
-                  color: palette.line,
-                  indent: 26,
-                  endIndent: 14,
-                ),
-            ],
-            const SizedBox(height: 2),
-          ],
         ),
       ),
     );

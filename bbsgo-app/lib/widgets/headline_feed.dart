@@ -154,15 +154,17 @@ class _HeadlineFeedViewState extends State<HeadlineFeedView> {
             (context, index) {
               final item = items[index];
               return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.only(bottom: 14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     _HeadlineBadge(meta: item.meta),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 7),
                     TopicCard(
                       topic: item.topic,
                       onTap: () => _openTopic(item.topic.id),
+                      showReplyHint: true,
+                      sourceLabel: '头条推荐',
                     ),
                   ],
                 ),

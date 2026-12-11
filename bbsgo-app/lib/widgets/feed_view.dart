@@ -27,6 +27,8 @@ class TopicFeed extends StatefulWidget {
     this.emptyDescription = '往下拉可以刷新',
     this.masonry = false,
     this.header,
+    this.showRangeBar = true,
+    this.showReplyHint = false,
   });
 
   final String? categoryId;
@@ -39,6 +41,13 @@ class TopicFeed extends StatefulWidget {
 
   /// 跟信息流一起滚动的顶部内容（公告、横幅、分区标签等）。
   final Widget? header;
+
+  /// 是否显示「全部 / 一天内 / 一周内 / 一个月内」时间筛选条。
+  /// 首页信息流不放筛选条，保持版面松散。
+  final bool showRangeBar;
+
+  /// 卡片底部是否显示「说说你的看法」引导行。
+  final bool showReplyHint;
 
   @override
   State<TopicFeed> createState() => _TopicFeedState();
@@ -271,7 +280,8 @@ class _TopicFeedState extends State<TopicFeed> {
   Widget _buildFeedBody(BuildContext context, AppPalette palette) {
     final slivers = <Widget>[
       if (widget.header != null) SliverToBoxAdapter(child: widget.header!),
-      SliverToBoxAdapter(child: _buildRangeBar(palette)),
+      if (widget.showRangeBar)
+        SliverToBoxAdapter(child: _buildRangeBar(palette)),
     ];
 
     if (_loading && _items.isEmpty) {
@@ -328,10 +338,11 @@ class _TopicFeedState extends State<TopicFeed> {
             : SliverList(
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: 14),
                     child: TopicCard(
                       topic: _items[index],
                       onTap: () => _openTopic(_items[index]),
+                      showReplyHint: widget.showReplyHint,
                     ),
                   ),
                   childCount: _items.length,

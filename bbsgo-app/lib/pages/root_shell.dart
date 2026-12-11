@@ -255,7 +255,11 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
     final pages = IndexedStack(
       index: _index,
       children: [
-        HomePage(onOpenCategories: _openCategories),
+        HomePage(
+          onOpenCategories: _openCategories,
+          onOpenMessages: () => _select(1),
+          messageUnread: _friendUnread,
+        ),
         // 第二个标签：世界频道（世界 + 私信 + 好友 + 申请）。
         // 分区入口在主页里，点开是独立的分区页。
         const FriendPage(withWorld: true, embedded: true),
