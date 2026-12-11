@@ -214,7 +214,12 @@ class _HeadlineBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final minutes = meta.leftSec <= 0 ? 0 : (meta.leftSec / 60).ceil();
+    final left = meta.leftSec <= 0 ? 0 : meta.leftSec;
+    final leftText = left >= 86400
+        ? '${(left / 86400).ceil()} 天'
+        : left >= 3600
+        ? '${(left / 3600).ceil()} 小时'
+        : '${(left / 60).ceil().clamp(1, 60)} 分钟';
     return Row(
       children: [
         Container(
@@ -247,7 +252,7 @@ class _HeadlineBadge extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Text(
-          '还剩 $minutes 分钟',
+          '还剩 $leftText',
           style: const TextStyle(
             fontSize: 11.5,
             fontWeight: FontWeight.w600,
@@ -256,7 +261,7 @@ class _HeadlineBadge extends StatelessWidget {
         ),
         const Spacer(),
         Text(
-          '热度 ${meta.heat}',
+          meta.longForm ? '长文' : '热度 ${meta.heat}',
           style: TextStyle(fontSize: 11.5, color: palette.text3),
         ),
       ],

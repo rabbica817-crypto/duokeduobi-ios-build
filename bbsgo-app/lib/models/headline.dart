@@ -11,6 +11,7 @@ class HeadlineMeta {
     required this.expireAt,
     required this.renewCount,
     required this.manual,
+    required this.longForm,
   });
 
   /// 最近 60 分钟「首次有效点赞」人数
@@ -29,6 +30,9 @@ class HeadlineMeta {
   final int renewCount;
   final bool manual;
 
+  /// 长文自动上榜：保留 72 小时，不参与热度续期
+  final bool longForm;
+
   factory HeadlineMeta.fromJson(Map<String, dynamic> json) {
     return HeadlineMeta(
       likes60: jInt(json['likes60']),
@@ -38,6 +42,7 @@ class HeadlineMeta {
       expireAt: jInt(json['expireAt']),
       renewCount: jInt(json['renewCount']),
       manual: jBool(json['manual']),
+      longForm: jBool(json['longForm']),
     );
   }
 }
