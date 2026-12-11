@@ -6,6 +6,7 @@ import '../models/category.dart';
 import '../models/checkin.dart';
 import '../models/comment.dart';
 import '../models/download.dart';
+import '../models/headline.dart';
 import '../models/json.dart';
 import '../models/notice.dart';
 import '../models/reward.dart';
@@ -284,6 +285,16 @@ class ForumApi {
     await _client.postJson('/api/topic/delete/${Uri.encodeComponent(id)}', {});
   }
 
+  /// 点赞 / 取消点赞。bbs-go 的 /api/like/like、/api/like/unlike（form 参数）。
+  ///
+  /// 这只是帖子上的总赞数；头条算法用的「谁第一次赞的」由 HeadlineApi 另记一份。
+  static Future<void> setTopicLike(String id, bool like) async {
+    await _client.postForm(
+      like ? '/api/like/like' : '/api/like/unlike',
+      {'entityType': 'topic', 'entityId': id},
+    );
+  }
+
   /// 置顶 / 取消置顶。POST /api/topic/sticky/{id}?sticky=bool。
   ///
   /// 这两个开关 bbs-go 从 URL 参数读，不走 JSON body：
@@ -418,6 +429,44 @@ class ForumApi {
       if (item is Map) out.add(FollowUser.fromJson(jMap(item)));
     }
     return out.where((u) => u.id.isNotEmpty).toList();
+  }
+}
+
+/// 头条接口（/headline-api/*，和商城一样挂在 serviceBase 上）。
+///
+/// 榜单、点赞统计都在服务端自己的库里（见 headline.mjs），不走 bbs-go。
+class HeadlineApi {
+  HeadlineApi._();
+
+  static final ApiClient _client = ApiClient(ApiConfig.serviceBase);
+
+  /// 当前头条榜（最多 20 条，服务端按热度排好）。
+  static Future<HeadlineFeed> feed() async {
+    final data = await _client.get('/headline-api/feed');
+    return HeadlineFeed.fromJson(jMap(data));
+  }
+
+  /// 进详情页上报一次浏览（服务端按账号 / IP+UA 五分钟去重）。
+  static Future<HeadlineStat> view(String topicId) async {
+    final data = await _client.postJson('/headline-api/view', {'topicId': topicId});
+    return HeadlineStat.fromJson(jMap(data));
+  }
+
+  /// 点赞状态同步。真正的点赞动作仍走 [ForumApi.setTopicLike]。
+  static Future<HeadlineStat> like(String topicId, {required bool like}) async {
+    final data = await _client.postJson('/headline-api/like', {
+      'topicId': topicId,
+      'action': like ? 'like' : 'unlike',
+    });
+    return HeadlineStat.fromJson(jMap(data));
+  }
+
+  static Future<HeadlineStat> state(String topicId) async {
+    final data = await _client.get(
+      '/headline-api/state',
+      query: {'topicId': topicId},
+    );
+    return HeadlineStat.fromJson(jMap(data));
   }
 }
 

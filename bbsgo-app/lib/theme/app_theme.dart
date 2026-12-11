@@ -150,6 +150,32 @@ class AppPalette extends ThemeExtension<AppPalette> {
     primarySoft: Color(0x33FF7DC9),
   );
 
+  /// 残冬圣诞岛 · 浅色模式：淡紫雪地、暖木残屋、红丝带焦点。
+  static const AppPalette xmasRuinLight = AppPalette(
+    bg: Color(0xFFE8E2F0),
+    surface: Color(0xFFFBF8FF),
+    surface2: Color(0xFFD9CFE5),
+    text: Color(0xFF2B2033),
+    text2: Color(0xFF5A4C66),
+    text3: Color(0xFF8C7E99),
+    line: Color(0x1A5B4B6E),
+    primary: Color(0xFFA8435A),
+    primarySoft: Color(0xFFF5DFE5),
+  );
+
+  /// 残冬圣诞岛 · 深色模式：暮紫夜空、雪面反光、亮莓红焦点。
+  static const AppPalette xmasRuinDark = AppPalette(
+    bg: Color(0xFF191320),
+    surface: Color(0xFF241A2E),
+    surface2: Color(0xFF33243F),
+    text: Color(0xFFF4EEF8),
+    text2: Color(0xFFCCBFD6),
+    text3: Color(0xFF93849F),
+    line: Color(0x14FFFFFF),
+    primary: Color(0xFFE98B9F),
+    primarySoft: Color(0x33E98B9F),
+  );
+
   static AppPalette of(BuildContext context) {
     return Theme.of(context).extension<AppPalette>() ?? AppPalette.light;
   }
@@ -210,6 +236,10 @@ class AppTheme {
   static ThemeData bluePinkLight() => _build(Brightness.light, AppPalette.bluePinkLight);
 
   static ThemeData bluePinkDark() => _build(Brightness.dark, AppPalette.bluePinkDark);
+
+  static ThemeData xmasRuinLight() => _build(Brightness.light, AppPalette.xmasRuinLight);
+
+  static ThemeData xmasRuinDark() => _build(Brightness.dark, AppPalette.xmasRuinDark);
 
   /// 节日主题：用节日调色板替换整套主题（按钮、AppBar、导航栏都跟着变）。
   static ThemeData festivalLight(AppPalette palette) => _build(Brightness.light, palette);

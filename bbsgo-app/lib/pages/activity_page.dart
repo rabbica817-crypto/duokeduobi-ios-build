@@ -482,8 +482,8 @@ class ActivityPageState extends State<ActivityPage> {
   /// 补签卡：有几张、本月用了几张、能补哪天、补签按钮。
   Widget _buildMakeupCard(BuildContext context, AppPalette palette) {
     final makeup = _checkin?.makeup;
-    if (makeup == null || makeup.cards <= 0) {
-      // 没卡也展示，让用户知道有这个东西，但按钮禁用
+    if (makeup == null) {
+      // 数据未加载时给个占位，加载后即使 0 张也展示，避免用户以为没有这个功能
       return Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
@@ -536,7 +536,7 @@ class ActivityPageState extends State<ActivityPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '补签卡 · 剩余 $canUse 张'
+                  '补签卡 · 剩余 ${makeup.cards} 张'
                   '${makeup.used > 0 ? '（本月已用 ${makeup.used}/${makeup.limit}）' : ''}',
                   style: TextStyle(
                     fontSize: 14.5,
@@ -546,9 +546,9 @@ class ActivityPageState extends State<ActivityPage> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  canUse && gap.isNotEmpty
-                      ? '断签缺口：${_formatDayLabel(gap)}'
-                      : '暂无断签缺口',
+                  gap.isNotEmpty
+                      ? '缺口：${_formatDayLabel(gap)}'
+                      : '暂无缺口',
                   style: TextStyle(fontSize: 12, color: palette.text3),
                 ),
               ],
@@ -557,7 +557,15 @@ class ActivityPageState extends State<ActivityPage> {
           const SizedBox(width: 8),
           FilledButton(
             onPressed: (canUse && !_makingUp) ? _doMakeup : null,
-            child: Text(_makingUp ? '补签中…' : '补签'),
+            child: Text(
+              _makingUp
+                  ? '补签中…'
+                  : canUse
+                      ? '补签'
+                      : gap.isNotEmpty
+                          ? '不可用'
+                          : '无需补签',
+            ),
           ),
         ],
       ),

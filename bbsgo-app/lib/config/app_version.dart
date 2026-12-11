@@ -1,4 +1,4 @@
-﻿/// 客户端版本号的唯一来源。
+/// 客户端版本号的唯一来源。
 ///
 /// 注意：Shorebird 是拿 pubspec.yaml 里的 `version:` 决定 versionName/versionCode 的，
 /// 这个文件只负责「界面上显示的版本」和「上报给后端的版本」，两边必须手动保持一致。

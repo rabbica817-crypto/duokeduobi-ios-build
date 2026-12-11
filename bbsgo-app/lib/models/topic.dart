@@ -38,6 +38,7 @@ class Topic {
     required this.qaStatus,
     required this.bountyScore,
     required this.ipLocation,
+    this.liked = false,
     this.tags = const [],
   });
 
@@ -59,6 +60,9 @@ class Topic {
   final String qaStatus;
   final int bountyScore;
   final String ipLocation;
+
+  /// 当前登录用户是否已点赞（bbs-go 的详情 / 列表都会带这个字段）
+  final bool liked;
 
   /// 帖子标签（编辑时原样带回，避免保存后被清空）。
   final List<String> tags;
@@ -94,6 +98,7 @@ class Topic {
       qaStatus: jString(json['qaStatus']),
       bountyScore: jInt(json['bountyScore']),
       ipLocation: jString(json['ipLocation']),
+      liked: jBool(json['liked']),
       tags: jStringList(json['tags']),
     );
   }

@@ -280,22 +280,24 @@ class MePageState extends State<MePage> {
                       _toast('请先登录');
                       return;
                     }
-                    final confirm = await showDialog<bool>(
-                      context: ctx,
-                      builder: (c) => AlertDialog(
-                        title: Text('解锁 $name'),
-                        content: Text('花费 $price 积分解锁「$name」主题？\n\n$desc'),
-                        actions: [
-                          TextButton(
-                              onPressed: () => Navigator.pop(c, false),
-                              child: const Text('取消')),
-                          FilledButton(
-                              onPressed: () => Navigator.pop(c, true),
-                              child: const Text('确认解锁')),
-                        ],
-                      ),
-                    );
-                    if (confirm != true) return;
+                    if (price > 0) {
+                      final confirm = await showDialog<bool>(
+                        context: ctx,
+                        builder: (c) => AlertDialog(
+                          title: Text('解锁 $name'),
+                          content: Text('花费 $price 积分解锁「$name」主题？\n\n$desc'),
+                          actions: [
+                            TextButton(
+                                onPressed: () => Navigator.pop(c, false),
+                                child: const Text('取消')),
+                            FilledButton(
+                                onPressed: () => Navigator.pop(c, true),
+                                child: const Text('确认解锁')),
+                          ],
+                        ),
+                      );
+                      if (confirm != true) return;
+                    }
                     final r = await tc.unlock(id, price: price);
                     if (!r.ok) {
                       if (ctx.mounted) _toast(r.errMsg ?? '解锁失败');
@@ -400,7 +402,8 @@ class MePageState extends State<MePage> {
     switch (result) {
       case ManualCheckResult.upToDate:
         final patch = PatchUpdater.instance.currentPatch.value;
-        _toast(patch > 0 ? '已是最新（当前补丁 L$patch）' : '已是最新版本');
+        final level = testPatchDisplayLevel(patch);
+        _toast(level > 0 ? '已是最新（当前补丁 L$level）' : '已是最新版本');
         break;
       case ManualCheckResult.unavailable:
         _toast('当前安装包不支持热更新');
@@ -1026,7 +1029,7 @@ class MePageState extends State<MePage> {
                         valueListenable: PatchUpdater.instance.currentPatch,
                         builder: (_, patchNumber, _) => Text(
                           '薪火计划论坛 · 原生客户端 $kAppVersionLabel'
-                          '${patchNumber > 0 ? ' · 热更 L$patchNumber' : ''}',
+                          '${patchNumber > 0 ? ' · 热更 L${testPatchDisplayLevel(patchNumber)}' : ''}',
                           style: TextStyle(fontSize: 11.5, color: palette.text3),
                         ),
                       ),

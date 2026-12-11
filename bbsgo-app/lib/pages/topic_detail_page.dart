@@ -1,4 +1,4 @@
-﻿import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
@@ -48,6 +48,16 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
   bool _commentsHasMore = true;
   final ScrollController _scrollCtrl = ScrollController();
   String? _error;
+
+  /// 点赞状态（帖子总赞数由 bbs-go 返回，头条统计另有一份）。
+  bool _liked = false;
+  int _likeCount = 0;
+
+  /// 这篇帖子当前是否在头条榜上。
+  bool _onHeadline = false;
+
+  /// 浏览上报每次打开页面只做一次。
+  bool _viewReported = false;
 
   /// 回复上下文：正在回复哪条评论。
   /// 非 null 时输入框上方显示 "回复 @xxx · 取消"，提交时带 quoteId。
@@ -121,14 +131,57 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
       if (!mounted) return;
       setState(() {
         _topic = t;
+        _liked = t.liked;
+        _likeCount = t.likeCount;
         _loading = false;
       });
+      _reportViewOnce();
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.toString();
         _loading = false;
       });
+    }
+  }
+
+  /// 头条统计：打开详情页算一次浏览（服务端按账号 / IP+UA 五分钟去重）。
+  /// 失败一律静默，不能因为统计接口挂了影响看帖。
+  void _reportViewOnce() {
+    if (_viewReported) return;
+    _viewReported = true;
+    HeadlineApi.view(widget.topicId).then((stat) {
+      if (!mounted) return;
+      setState(() => _onHeadline = stat.onBoard);
+    }).catchError((_) {});
+  }
+
+  /// 点赞 / 取消点赞。
+  ///
+  /// 真正改总赞数的是 bbs-go 的 like 接口，同时把「谁第一次赞的」同步给
+  /// 头条模块（那边取消不扣减、再赞不重复计数）。
+  Future<void> _toggleLike() async {
+    final t = _topic;
+    if (t == null) return;
+    if (!await _ensureLoggedIn() || !mounted) return;
+    final next = !_liked;
+    try {
+      await ForumApi.setTopicLike(t.id, next);
+      try {
+        await HeadlineApi.like(t.id, like: next);
+      } catch (_) {
+        // 头条统计失败不影响点赞本身
+      }
+      if (!mounted) return;
+      setState(() {
+        _liked = next;
+        _likeCount = math.max(0, _likeCount + (next ? 1 : -1));
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e is ApiException ? e.message : '操作失败')),
+      );
     }
   }
 
@@ -815,11 +868,70 @@ class _TopicDetailPageState extends State<TopicDetailPage> {
   }
 
   Widget _buildStats(Topic t, AppPalette palette) {
+    const likedColor = Color(0xFFE5484D);
     return Row(
       children: [
         _Stat(value: compact(t.viewCount), label: '浏览'),
         const SizedBox(width: 16),
         _Stat(value: compact(t.commentCount), label: '评论'),
+        const SizedBox(width: 16),
+        // 点赞：一人一赞，再点取消；同时喂给头条算法
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: _toggleLike,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  // 基线字体里没有 favorite_rounded（实心），靠颜色区分已赞
+                  Icons.favorite_border_rounded,
+                  size: 17,
+                  color: _liked ? likedColor : palette.text3,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  _likeCount > 0 ? compact(_likeCount) : '点赞',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: _liked ? FontWeight.w600 : FontWeight.w500,
+                    color: _liked ? likedColor : palette.text3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_onHeadline) ...[
+          const Spacer(),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: const Color(0x14FF7A45),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.local_fire_department_rounded,
+                  size: 12,
+                  color: Color(0xFFFF7A45),
+                ),
+                SizedBox(width: 2),
+                Text(
+                  '头条',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFFFF7A45),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }

@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../utils/format.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/feed_view.dart';
+import '../widgets/headline_feed.dart';
 import '../widgets/home_banner.dart';
 import 'category_topics_page.dart';
 import 'contract_page.dart';
@@ -28,6 +29,9 @@ class _HomePageState extends State<HomePage> {
   List<Category> _categories = const [];
   String _selected = '';
   int _feedVersion = 0;
+
+  /// 0 = 头条（默认），1 = 最新。进首页先看头条，时间流是第二个页签。
+  int _tab = 0;
 
   /// 公告专区：只在首页展示公告分区的最新几条。
   Category? _announcementCategory;
@@ -159,6 +163,37 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// 跟着信息流一起滚的顶部内容。
+  ///
+  /// 头条页不显示分区 chips：榜单是全站热度的结果，和分区筛选没关系。
+  Widget _buildHeader(AppPalette palette, {required bool withChips}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _HomeTabs(
+          index: _tab,
+          palette: palette,
+          onChanged: (index) => setState(() => _tab = index),
+        ),
+        _AnnouncementBlock(
+          topics: _announcements,
+          onOpenAll: _openAnnouncements,
+          onOpenTopic: _openAnnouncementTopic,
+        ),
+        const HomeBannerCarousel(),
+        _DownloadBanner(onTap: _openDownloadCenter),
+        if (withChips)
+          _CategoryChips(
+            categories: _categories,
+            selected: _selected,
+            onSelected: (value) => setState(() => _selected = value),
+            onOpenAll: widget.onOpenCategories,
+          ),
+        const SizedBox(height: 4),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -229,34 +264,21 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             Expanded(
-              child: TopicFeed(
-                key: ValueKey<String>('feed-$_selected-$_feedVersion'),
-                categoryId: _selected.isEmpty ? null : _selected,
-                // 首页用双列瀑布流：图文混排、高度随内容错落。
-                // 分区页仍然用单列，那里是「按分类浏览」，列表更合适。
-                masonry: true,
-                // 公告、活动横幅、分区标签跟着信息流一起滚，
-                // 避免整个上半屏被固定内容占满、只剩一条缝能滑。
-                header: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _AnnouncementBlock(
-                      topics: _announcements,
-                      onOpenAll: _openAnnouncements,
-                      onOpenTopic: _openAnnouncementTopic,
+              child: _tab == 0
+                  ? HeadlineFeedView(
+                      key: ValueKey<String>('headline-$_feedVersion'),
+                      header: _buildHeader(palette, withChips: false),
+                    )
+                  : TopicFeed(
+                      key: ValueKey<String>('feed-$_selected-$_feedVersion'),
+                      categoryId: _selected.isEmpty ? null : _selected,
+                      // 首页用双列瀑布流：图文混排、高度随内容错落。
+                      // 分区页仍然用单列，那里是「按分类浏览」，列表更合适。
+                      masonry: true,
+                      // 公告、活动横幅、分区标签跟着信息流一起滚，
+                      // 避免整个上半屏被固定内容占满、只剩一条缝能滑。
+                      header: _buildHeader(palette, withChips: true),
                     ),
-                    const HomeBannerCarousel(),
-                    _DownloadBanner(onTap: _openDownloadCenter),
-                    _CategoryChips(
-                      categories: _categories,
-                      selected: _selected,
-                      onSelected: (value) => setState(() => _selected = value),
-                      onOpenAll: widget.onOpenCategories,
-                    ),
-                    const SizedBox(height: 4),
-                  ],
-                ),
-              ),
             ),
           ],
         ),
@@ -385,6 +407,73 @@ class _DownloadBanner extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 头条 / 最新 的一级切换。
+///
+/// 进首页默认停在头条：头条是服务端按点赞 / 浏览热度自动算出来的榜单，
+/// 时间流退到第二个页签，但入口仍然一眼可见。
+class _HomeTabs extends StatelessWidget {
+  const _HomeTabs({
+    required this.index,
+    required this.palette,
+    required this.onChanged,
+  });
+
+  final int index;
+  final AppPalette palette;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: Row(
+        children: [
+          _button(0, '头条', Icons.local_fire_department_rounded),
+          const SizedBox(width: 8),
+          _button(1, '最新', Icons.forum_rounded),
+        ],
+      ),
+    );
+  }
+
+  Widget _button(int i, String label, IconData icon) {
+    final active = index == i;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => onChanged(i),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? palette.primary : palette.surface,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: active ? Colors.transparent : palette.line,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: active ? Colors.white : palette.text2),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  color: active ? Colors.white : palette.text2,
+                ),
+              ),
+            ],
           ),
         ),
       ),

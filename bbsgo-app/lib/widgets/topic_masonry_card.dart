@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../api/config.dart';
 import '../models/topic.dart';
 import '../theme/app_theme.dart';
 import '../utils/format.dart';
@@ -42,7 +43,7 @@ class TopicMasonryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final images = topic.imageList
-        .map((e) => e.display)
+        .map((e) => ApiConfig.media(e.display))
         .where((e) => e.isNotEmpty)
         .toList();
 

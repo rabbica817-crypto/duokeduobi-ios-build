@@ -7,10 +7,22 @@ import '../api/config.dart';
 import '../api/endpoints.dart';
 import '../models/activity.dart';
 import '../pages/activity_hall_page.dart';
+import '../pages/beta_page.dart';
 import '../pages/survey_page.dart';
 import '../pages/topic_detail_page.dart';
 import '../services/browser_launcher.dart';
 import '../theme/app_theme.dart';
+
+/// 众测平台入口固定放在横幅第一条，不依赖后台横幅配置。
+/// 后台横幅为空或加载失败时，它仍然可见。
+const _betaBanner = HomeBanner(
+  id: 'local-beta',
+  image: '',
+  title: '众测平台',
+  linkUrl: '',
+  order: 0,
+  targetType: 'beta',
+);
 
 /// 首页横幅（网络托管）。
 ///
@@ -53,14 +65,14 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
       final list = await ShopApi.homeBanners();
       if (!mounted) return;
       setState(() {
-        _banners = list;
+        _banners = [_betaBanner, ...list];
         _loading = false;
       });
       _restartTimer();
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _banners = const [];
+        _banners = const [_betaBanner];
         _loading = false;
       });
     }
@@ -91,6 +103,9 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
         return;
       case 'activity':
         await _push(const ActivityHallPage());
+        return;
+      case 'beta':
+        await _push(const BetaPage());
         return;
       case 'topic':
         if (banner.targetId.isEmpty) return;
@@ -235,6 +250,7 @@ class _BannerImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (banner.targetType == 'beta') return const _BetaBanner();
     final url = ApiConfig.serviceMedia(banner.image);
     if (url.isEmpty) return _fallback(palette);
     return CachedNetworkImage(
@@ -265,6 +281,124 @@ class _BannerImage extends StatelessWidget {
           fontSize: 15,
           fontWeight: FontWeight.w600,
         ),
+      ),
+    );
+  }
+}
+
+/// 内置众测入口：渐变底 + BETA 徽标 + 明确 CTA，比普通图片横幅更醒目。
+class _BetaBanner extends StatelessWidget {
+  const _BetaBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF2B2033), Color(0xFF6E4A5E), Color(0xFFA8435A)],
+        ),
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            right: -24,
+            top: -36,
+            child: _circle(140, 0.10),
+          ),
+          Positioned(
+            right: 78,
+            bottom: -54,
+            child: _circle(96, 0.07),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'BETA · 众测',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      const Text(
+                        '众测平台',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w800,
+                          height: 1.15,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        '提 Bug · 拿积分 · 抢先体验',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Color(0xC7FFFFFF),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    '立即进入 →',
+                    style: TextStyle(
+                      color: Color(0xFF7A2E45),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _circle(double size, double alpha) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: alpha),
+        shape: BoxShape.circle,
       ),
     );
   }

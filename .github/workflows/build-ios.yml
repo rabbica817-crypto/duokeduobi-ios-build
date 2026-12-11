@@ -231,13 +231,13 @@ jobs:
           grep -n "bbsgo/image" ios/Runner/AppDelegate.swift
 
       # ── 测试服版本号：pubspec 决定 Shorebird release 版本 ────────────
-      # iOS 用 8.8.8+88802 作为新基线（88800/88801 已存在：88801 的原生通道
+      # iOS 用 8.8.8+88803 作为新基线（88800/88801 已存在：88801 的原生通道
       # 挂在了 window 上，UIScene 下 window 为 nil，选图无效，必须换基线）。
       - name: 🧪 Apply test build version (8.8.8)
         if: ${{ github.event.inputs.test_build == 'true' }}
         working-directory: ${{ env.APP_PATH }}
         run: |
-          sed -i '' 's/^version: .*/version: 8.8.8+88802/' pubspec.yaml
+          sed -i '' 's/^version: .*/version: 8.8.8+88803/' pubspec.yaml
           grep '^version:' pubspec.yaml
 
       # ── 放开 ATS：后端接口是 HTTP 明文，iOS 默认会静默拦截 ──────────
