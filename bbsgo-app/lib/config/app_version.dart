@@ -44,3 +44,13 @@ const String kAppVersionString = kAppVersion;
 /// 现在改成从 Shorebird 更新器读**运行时真实补丁号**：
 ///   `PatchUpdater.instance.currentPatch`（见 services/patch_updater.dart）
 /// 页脚显示的永远是进程实际在跑的补丁，不用再维护这个常量。
+
+/// 把 Shorebird 的真实补丁号换算成界面上显示的「L几」。
+///
+/// 补丁号是这条 release 线上从 1 开始累加的，而页脚想表达的是
+/// 「基线之后第几次热更」：1 号是基线后的第一条（还没到 L1，返回 0 不显示），
+/// 2 号显示 L1，3 号显示 L2，以此类推。
+int testPatchDisplayLevel(int patch) {
+  final level = patch - 1;
+  return level > 0 ? level : 0;
+}
