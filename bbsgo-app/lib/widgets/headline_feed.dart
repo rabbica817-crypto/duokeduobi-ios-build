@@ -95,11 +95,9 @@ class _HeadlineFeedViewState extends State<HeadlineFeedView> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final items = _feed?.items ?? const <HeadlineItem>[];
-    final rules = _feed?.rules ?? HeadlineRules.empty;
 
     final slivers = <Widget>[
       if (widget.header != null) SliverToBoxAdapter(child: widget.header!),
-      SliverToBoxAdapter(child: _buildNote(palette, rules)),
     ];
 
     if (_loading) {
@@ -202,42 +200,6 @@ class _HeadlineFeedViewState extends State<HeadlineFeedView> {
           parent: BouncingScrollPhysics(),
         ),
         slivers: slivers,
-      ),
-    );
-  }
-
-  /// 榜头的一句规则说明，让用户知道怎么才能上头条
-  Widget _buildNote(AppPalette palette, HeadlineRules rules) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-        decoration: BoxDecoration(
-          color: const Color(0x14FF7A45),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          children: [
-            const Icon(
-              Icons.local_fire_department_rounded,
-              size: 17,
-              color: Color(0xFFFF7A45),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                '${rules.likeWindowMin} 分钟内 ${rules.likeThreshold} 人点赞，'
-                '或 ${rules.viewWindowMin} 分钟内 ${rules.viewThreshold} 人浏览，'
-                '自动上头条 ${rules.holdMin} 分钟',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  height: 1.5,
-                  color: palette.text2,
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
